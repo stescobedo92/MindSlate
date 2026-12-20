@@ -1,0 +1,102 @@
+# Engineering guide
+
+## Build environment
+
+Install Git and [rustup](https://rustup.rs/) for the host architecture. The workspace pins Rust in [rust-toolchain.toml](../rust-toolchain.toml). The first build fetches crates and Git revisions and compiles the native GUI stack. Commit lockfile changes with dependency changes.
+
+| Platform | Native requirements |
+| --- | --- |
+| Windows | MSVC C++ build tools and Windows SDK for x64 or ARM64. The SDK provides the resource compiler for the icon. Packaging uses Bash and 7-Zip. |
+| Linux | C/C++ toolchain, pkg-config, development libraries for the window system, fonts, GTK, ALSA, D-Bus, Clang and OpenSSL. The [workflow](../.github/workflows/desktop.yml) gives the exact Ubuntu packages. Install a monospace font such as DejaVu Sans Mono for a graphical session. |
+| macOS | Xcode with command-line and Metal tools. The [Cargo configuration](../.cargo/config.toml) sets the shader deployment target. The bundle uses `iconutil`, `codesign` and `ditto`. |
+
+```sh
+cargo build --locked -p mindslate
+cargo run --locked -p mindslate -- examples/workspace
+cargo doc --locked --workspace --no-deps
+```
+
+## Code map
+
+| Package | Responsibility | Start here |
+| --- | --- | --- |
+| `slate-editor` | Document revisions, codecs, writes, indexing, search, alignment and batches | [Document](../crates/editor/src/document.rs), [project](../crates/editor/src/project.rs), [changes](../crates/editor/src/changes.rs), [alignment](../crates/editor/src/alignment.rs) |
+| `slate-formats` | Pure conversions, validation, structured outlines and previews | [Formats](../crates/formats/src/lib.rs), [XML](../crates/formats/src/xml.rs), [Markdown](../crates/formats/src/markdown.rs) |
+| `slate-services` | Git, language protocol, pseudo-terminal and process lifetime | [Git](../crates/services/src/git.rs), [LSP](../crates/services/src/lsp.rs), [terminal](../crates/services/src/terminal.rs) |
+| `mindslate` | Window, state, commands, drawing, prompts and review | [Host](../crates/desktop/src/main.rs), [workbench](../crates/desktop/src/app.rs), [commands](../crates/desktop/src/commands.rs), [tools](../crates/desktop/src/tools.rs) |
+
+The executable depends on all three libraries. Services share the editor's navigation and batch types. The editor and format libraries have no window system dependency.
+
+### Input and rendering
+
+[WarpUI](https://github.com/warpdotdev/warp/tree/6d363ca25408de4fd165809ec2acb0e23fea8960/crates/warpui) supplies the native window, event loop, font cache and drawing primitives. [Surface](../crates/desktop/src/canvas.rs) maps events to typed actions. [Workbench](../crates/desktop/src/app.rs) owns tabs and panels on the UI thread. A command enters the same handler from a menu, shortcut or palette.
+
+To add a command, register its group, English title and binding in `commands.rs`, implement the exhaustive match in `tools.rs`, then add tests in the layer that owns the behavior. Keep hit targets beside their drawing code. [Panels](../crates/desktop/src/render/panels.rs) contain review, notes, terminal and inspection views.
+
+Only the visible segment of each source row is drawn. Highlighting starts at the top of the viewport, so multiline constructs that start off screen may have incomplete context. Scalar positions, display widths and UTF-16 offsets are distinct. Tabs display as four spaces. Grapheme-aware navigation and full bidirectional layout need additional work.
+
+### File and session lifecycle
+
+- A directory argument selects the root. For file arguments alone the first file's parent becomes the root. Without arguments the current working directory is used. Indexing skips filesystem roots.
+- A Ropey rope stores internal LF text. A snapshot shares the rope and retains the cursor, selection anchor, encoding, newline preference and revision. Undo retains up to 512 snapshots. The saved revision is tracked separately.
+- The document retains its original bytes for conflict detection. A save writes a temporary sibling, syncs it, checks the expected contents and replaces the destination. New files use no-clobber persistence. Concurrent changes between the final check and rename remain possible. Replacement can affect hard links, extended attributes or ACLs.
+- Per-project JSON lives under `%LOCALAPPDATA%/.mindslate` on Windows and `$HOME/.mindslate` elsewhere. The filename is derived from the canonical root. State includes absolute paths, cursors, active tab, theme, font size, saved expressions and enabled language extensions. It can contain private paths and search terms. Closing the app or switching projects persists it.
+- Restoring a session reads saved documents from disk. Unsaved text, undo history, recordings and terminal output are transient.
+
+### Index and search
+
+The background walker honors ignore rules including `.gitignore` outside Git repositories. It skips hidden entries and does not follow symbolic links. File names remain searchable when contents are skipped. Text scans use regular UTF-8 files without NUL bytes up to 4 MiB. Declaration patterns and wiki links are navigation hints. Changing workspace replaces worker receivers so late results cannot populate the new project.
+
+Project search rereads indexed files and shows up to 2,000 matching lines, one excerpt per line. Saving or pressing F5 refreshes the index. Patterns follow [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax). Look-around and pattern backreferences are unavailable. The dialog offers token hints and a live count. Capture expansion in replacements is available in regex mode.
+
+### Review and write boundaries
+
+1. A worker constructs before and after text for each proposed replacement. Each resulting file is limited to 16 MiB and combined preview text to 128 MiB. The review compares lines and aligns gaps across sides.
+2. [Review controls](../crates/desktop/src/tools/review.rs) navigate blocks and files. Exclusions change the plan only. Tab merges edit a buffer. Semantic comparison never writes normalized data back to the originals.
+3. On confirmation, `Batch::apply` checks selected paths against the canonical root, dirty tabs, duplicate targets and expected bytes. Each write repeats the content check.
+4. A failed write triggers best-effort reverse-order rollback. If rollback also fails, inspect the paths in the error. The batch has no durable transaction log. After success the last inverse remains in memory and undergoes the same checks on undo.
+
+### Structured files
+
+Formatting changes the buffer. Validation runs the parser without replacing it. JSON value trees can normalize numbers, object order and repeated keys. JSON-to-CSV accepts an array of objects and takes the union of keys. Paths support dot fields, array indexes and JSON Pointer. Wildcards and predicates are unavailable.
+
+YAML conversions support JSON-compatible data. Compact YAML is emitted as JSON. CSV uses commas and consistent record widths. SQL uses a generic dialect and parsed statements. YAML and SQL rewrites can discard comments. XML formatting preserves input when it detects mixed content. XML comparison uses expanded names, ordered children and sorted attributes, ignoring comments and whitespace-only text.
+
+The Markdown pane derives preview rows from source lines and shares the editor's scroll origin. It never executes HTML or downloads images. Fenced code, headings and tasks are supported. Wiki navigation resolves the first link on the line to an indexed Markdown or text file by stem.
+
+### Language servers
+
+The Code menu requests confirmation before enabling an extension in the current workspace. Install the desired executable on the system path.
+
+| Extension | Command |
+| --- | --- |
+| `rs` | `rust-analyzer` |
+| `go` | `gopls` |
+| `py` | `pyright-langserver --stdio` |
+| `js`, `jsx`, `ts`, `tsx` | `typescript-language-server --stdio` |
+| `php` | `intelephense --stdio` |
+
+The client starts for a saved document inside an enabled project. It uses JSON-RPC over stdio, UTF-16 positions, full text synchronization, a 220 ms edit delay and a 32 MiB incoming message limit. Activating another tab replaces the client. Requests cover definition, references, completion, signature help and rename. Diagnostics use push notifications. Response IDs and revisions guard pending requests. Servers may require additional tooling, configuration or protocol extensions.
+
+Rename accepts local text edits under the root and opens batch review. Resource operations and server-driven automatic apply requests are disabled. A server can run project code independently. Enable it only in trusted projects.
+
+### Git and processes
+
+The editor reads the tracked file from HEAD, normalizes CRLF and computes margin blocks against the buffer after a short delay. Automatic gutter computation stops at two million characters. File history is limited to 40 commits. Attribution uses the working tree on disk.
+
+The terminal uses `portable-pty` with a `vt100` screen, 110 columns, 10 rows and 1,500 scrollback rows. ConPTY cursor requests can span reads. Each response is written as a single report. The UI presents plain screen contents. Starting another shell or run replaces the active process. PowerShell, CMD and WSL require the corresponding executables. The default shell is Windows PowerShell on Windows and `/bin/sh` elsewhere.
+
+The runner requires saved files. It invokes Python, Node, Go, PHP, PowerShell, Bash or `cargo run` with arguments passed directly. TypeScript needs a compatible Node runtime. Rust runs from the enclosing Cargo project. Error links recognize common `path:line` and Python traceback forms. Navigation is restricted to files within the workspace.
+
+## Verification and distribution
+
+Run the checks in the [README](../README.md#development-status). The default suite covers shortcut dispatch, Unicode navigation, diff alignment, persistence, ignored files, conflicting edits, conversion, Markdown, protocol framing and a real child process through a PTY. The optional server test needs Go and `gopls` on the path.
+
+```sh
+cargo test --locked -p slate-services --test server -- --ignored
+actionlint .github/workflows/desktop.yml
+```
+
+The [workflow](../.github/workflows/desktop.yml) checks each native host, runs release tests, builds a locked executable and calls `--version` before packaging. The [packager](../packaging/package.sh) creates Windows ZIP archives, Linux tarballs and macOS app ZIP archives. The [build script](../crates/desktop/build.rs) renders the [SVG](../crates/desktop/assets/mindslate.svg) into Windows and macOS icons. A separate job downloads all six outputs, verifies the expected executables and macOS icons, and checks SHA-256 sums. Extract the checksum artifact beside the six archives and run `sha256sum --check SHA256SUMS` to repeat the check.
+
+Only pushes of tags matching `v*` enable the release job. It rechecks the downloaded artifacts and attaches them and the manifest to a GitHub Release. Regular builds do not exercise publication. The CLI smoke test exits before opening a window. Use the [manual tour](../examples/README.md) to test GUI behavior separately.
