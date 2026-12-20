@@ -1,7 +1,7 @@
 //! Repository-wide status and explicit operations. Call on a worker thread.
 //! The status parser uses NUL separators so spaces, tabs and line breaks in
 //! file names cannot create an action for another file.
-use super::run;
+use super::{run, transport::network};
 use anyhow::{Context, Result, bail, ensure};
 use std::path::{Component, Path, PathBuf};
 
@@ -244,10 +244,10 @@ impl Operation {
                     .file_name()
                     .and_then(|s| s.to_str())
                     .context("Invalid folder name")?;
-                run(parent, &["clone", "--", source, name])
+                network(parent, &["clone", "--", source, name])
             }
-            Fetch => git(&["fetch", "--all", "--prune"]),
-            Pull => git(&["pull", "--ff-only"]),
+            Fetch => network(root, &["fetch", "--all", "--prune"]),
+            Pull => network(root, &["pull", "--ff-only"]),
             Push => {
                 let status = Repository::read(root, false)?.status;
                 ensure!(
@@ -255,9 +255,9 @@ impl Operation {
                     "Check out a branch with a commit first"
                 );
                 if status.upstream.is_empty() {
-                    git(&["push", "--set-upstream", "origin", "HEAD"])
+                    network(root, &["push", "--set-upstream", "origin", "HEAD"])
                 } else {
-                    git(&["push"])
+                    network(root, &["push"])
                 }
             }
             AddRemote(url) => {

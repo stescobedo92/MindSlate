@@ -2,6 +2,7 @@ use anyhow::{Context, Result, bail};
 use std::{path::Path, process::Command};
 
 mod repository;
+mod transport;
 pub use repository::*;
 
 fn output(path: &Path, args: &[&str]) -> Result<String> {

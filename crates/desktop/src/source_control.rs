@@ -173,17 +173,33 @@ impl Workbench {
                     Ok(output) => {
                         if let Operation::Clone { destination, .. } = op {
                             self.workspace(&destination);
-                            self.report("Cloned repository");
+                            self.report(
+                                output
+                                    .lines()
+                                    .next()
+                                    .filter(|line| line.starts_with("Cloned via"))
+                                    .unwrap_or("Cloned repository"),
+                            );
                             return true;
                         }
                         let message = output
                             .lines()
                             .next()
                             .filter(|s| !s.is_empty())
-                            .unwrap_or("Git operation completed")
+                            .unwrap_or(match op {
+                                Operation::Fetch => "Fetched remote changes",
+                                Operation::Push => "Pushed changes",
+                                _ => "Git operation completed",
+                            })
                             .to_owned();
                         self.source.message = message.clone();
                         self.status = message;
+                        if matches!(op, Operation::Fetch | Operation::Pull | Operation::Push)
+                            && self.source.page == Page::Detail
+                        {
+                            self.source.detail.clear();
+                            self.source.page = Page::Changes;
+                        }
                         if matches!(op, Operation::Commit(_) | Operation::Init) {
                             self.reload_head();
                             self.source.page = Page::Changes;
@@ -363,7 +379,7 @@ impl Workbench {
             Delete(name) => Some(format!("Delete the merged local branch {name}?")),
             AbortMerge => Some("Abort this merge and discard conflict resolutions?".into()),
             Pull => Some("Fetch and fast-forward the current branch?".into()),
-            Push => Some("Push the current branch to its upstream or publish it to origin?".into()),
+            Push => Some("Push the current branch to its upstream or publish it to origin? If GitHub rejects SSH, Git may use your HTTPS credentials.".into()),
             Stash => Some("Stash tracked and untracked changes and clean the working tree?".into()),
             DropStash(n) => Some(format!("Permanently drop stash {n}?")),
             CherryPick(id) => Some(format!("Cherry-pick commit {id}?")),

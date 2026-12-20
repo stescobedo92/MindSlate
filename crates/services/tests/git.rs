@@ -21,6 +21,31 @@ fn identity(root: &Path) {
     git(root, &["config", "commit.gpgsign", "false"]);
 }
 
+/// Uses a temporary checkout only. This never publishes a branch or commit.
+#[test]
+#[ignore = "requires GitHub read access to MindSlate over HTTPS with SSH rejected"]
+fn github_https_recovery_keeps_the_ssh_remote() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let checkout = temp.path().join("read only probe");
+    let source = "git@github.com:stescobedo92/MindSlate.git";
+    let clone = Clone {
+        source: source.to_owned(),
+        destination: checkout.clone(),
+    };
+    assert!(clone.execute(temp.path())?.starts_with("Cloned via HTTPS"));
+    for action in [Fetch, Pull] {
+        let result = action.execute(&checkout)?;
+        assert!(result.contains("via HTTPS"), "{result}");
+    }
+    let url = Command::new("git")
+        .current_dir(dunce::simplified(&checkout))
+        .args(["remote", "get-url", "origin"])
+        .output()?;
+    assert!(url.status.success());
+    assert_eq!(String::from_utf8(url.stdout)?.trim(), source);
+    Ok(())
+}
+
 #[test]
 fn repository_workflow_and_conflict_recovery() -> Result<()> {
     let dir = tempfile::tempdir()?;
