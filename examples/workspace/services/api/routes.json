@@ -1,0 +1,1 @@
+{"service":"notebook","version":1,"routes":[{"method":"GET","path":"/notes","enabled":true},{"method":"POST","path":"/notes","enabled":false}],"timeouts":{"read":15,"write":45}}

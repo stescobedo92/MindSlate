@@ -6,6 +6,52 @@ These Windows captures use the native editor and [sample workspace](workspace). 
 cargo run --locked -p mindslate -- examples/workspace examples/workspace/Notebook.md examples/workspace/staging.json examples/workspace/production.json examples/workspace/main.go
 ```
 
+## Changes in 0.1.1
+
+### Browse a folder and format compact JSON
+
+Expand **services → api** and open [routes.json](workspace/services/api/routes.json). The explorer reads each directory on demand. Click its arrow again to collapse it. F5 refreshes external changes.
+
+![Data menu on the compact routes file](screenshots/data-menu.png)
+
+Right-click inside the file and select **Format JSON**. A dot in the tab marks the unsaved edit. Use **Ctrl+Z** to undo it.
+
+![JSON actions in the editor context menu](screenshots/json-context.png)
+![Formatted JSON and confirmation in the editor](screenshots/formatted-json.png)
+
+Choose **Data → JSON / XML tree**. Drag the explorer or inspector divider to make more room. Double-click either divider to restore its default. The same gestures work on the comparison divider and terminal border.
+
+![Expanded subfolders and JSON outline after resizing the explorer](screenshots/explorer-and-tree.png)
+
+### Rename tabs and close the project
+
+Double-click a tab to select its current name. Try `runner` on `main.go`. The explorer and language mode still use the saved file name. Clear the label to restore it.
+
+![Selected tab label ready to be replaced](screenshots/rename-dialog.png)
+![The runner tab still points to main.go](screenshots/tab-alias.png)
+
+**File → Close folder** removes the directory from the explorer. Tabs stay open. Use the **Open folder** button to select another project.
+
+![File menu with close folder and rename tab](screenshots/file-menu.png)
+![Four documents remain open after closing the folder](screenshots/closed-folder.png)
+
+### Try Code with the server off
+
+Place the cursor inside `pending` on line 15 of `main.go`. Use **Code → Find references**. The results show lines containing that word. **Code → Language server settings** identifies the server for semantic requests.
+
+![Local references with the Go server off](screenshots/local-references.png)
+![Language services for a saved Go file](screenshots/language-settings.png)
+
+### Keep several terminals open
+
+On Windows choose **Run → New CMD terminal**. Run the saved Go example twice. Switch tabs, minimize the panel, then click **Terminal** to show the same sessions. Closing one tab leaves the other processes and output available.
+
+![Two completed runs and a CMD session in the resized terminal](screenshots/terminal-tabs.png)
+
+## Original workflow tour
+
+The following 0.1.0 captures show the initial toolbar and project list. The commands remain available in the current menus.
+
 ## 1. Editing and commands
 
 The active Go tab shows syntax colors and the line margin. Press **Ctrl+Shift+P** and type `j` to narrow the command list. Enter runs the selected command.
