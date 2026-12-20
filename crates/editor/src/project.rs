@@ -4,7 +4,7 @@ use ignore::WalkBuilder;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
@@ -17,7 +17,7 @@ pub struct Location {
     pub row: usize,
     pub label: String,
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Index {
     pub files: Vec<PathBuf>,
     pub symbols: Vec<Location>,
@@ -41,13 +41,16 @@ pub fn read_indexable(path: &Path) -> Option<String> {
 impl Index {
     /// Paths are absolute. A limited text pass collects navigation hints,
     /// independent of any installed language servers.
-    pub fn scan(root: &Path) -> Self {
+    pub fn paths(root: &Path, cancelled: impl Fn() -> bool) -> Self {
         let mut index = Self::default();
         for entry in WalkBuilder::new(root)
             .require_git(false)
             .follow_links(false)
             .build()
         {
+            if cancelled() {
+                break;
+            }
             let Ok(entry) = entry else {
                 index.skipped += 1;
                 continue;
@@ -55,31 +58,66 @@ impl Index {
             if !entry.file_type().is_some_and(|t| t.is_file()) {
                 continue;
             }
-            let path = entry.into_path();
-            if let Some(text) = read_indexable(&path) {
-                for (row, line) in text.lines().enumerate() {
-                    if let Some(cap) = SYMBOL.captures(line) {
-                        index.symbols.push(Location {
-                            path: path.clone(),
-                            row,
-                            label: cap[1].into(),
-                        });
-                    }
-                    for cap in LINK.captures_iter(line) {
-                        index.links.push(Location {
-                            path: path.clone(),
-                            row,
-                            label: cap[1].trim().to_owned(),
-                        });
-                    }
-                }
-            } else {
-                index.skipped += 1
-            }
-            index.files.push(path);
+            index.files.push(entry.into_path());
         }
         index.files.sort();
         index
+    }
+    pub fn scan(root: &Path) -> Self {
+        let mut index = Self::paths(root, || false);
+        index.collect_symbols(|| false);
+        index
+    }
+    /// Build content metadata separately so file navigation can be published first.
+    pub fn collect_symbols(&mut self, cancelled: impl Fn() -> bool) {
+        self.symbols.clear();
+        self.links.clear();
+        for path in &self.files {
+            if cancelled() {
+                break;
+            }
+            if let Some(text) = read_indexable(path) {
+                Self::parse(path, &text, &mut self.symbols, &mut self.links);
+            } else {
+                self.skipped += 1;
+            }
+        }
+    }
+    fn parse(path: &Path, text: &str, symbols: &mut Vec<Location>, links: &mut Vec<Location>) {
+        for (row, line) in text.lines().enumerate() {
+            if let Some(cap) = SYMBOL.captures(line) {
+                symbols.push(Location {
+                    path: path.to_owned(),
+                    row,
+                    label: cap[1].into(),
+                });
+            }
+            if line.contains("[[") {
+                for cap in LINK.captures_iter(line) {
+                    links.push(Location {
+                        path: path.to_owned(),
+                        row,
+                        label: cap[1].trim().to_owned(),
+                    });
+                }
+            }
+        }
+    }
+    /// A normal save updates one known file. New files need an ignore-aware walk.
+    pub fn update(&mut self, path: &Path, text: &str) -> bool {
+        if self
+            .files
+            .binary_search_by(|p| p.as_path().cmp(path))
+            .is_err()
+        {
+            return false;
+        }
+        self.symbols.retain(|s| s.path != path);
+        self.links.retain(|s| s.path != path);
+        if text.len() as u64 <= INDEX_LIMIT && !text.contains('\0') {
+            Self::parse(path, text, &mut self.symbols, &mut self.links);
+        }
+        true
     }
     pub fn search(&self, pattern: &Regex) -> Vec<Location> {
         let mut hits = Vec::new();
@@ -123,6 +161,7 @@ pub fn fuzzy(query: &str, candidate: &str) -> Option<usize> {
 pub struct Session {
     pub root: PathBuf,
     pub tabs: Vec<(PathBuf, usize)>,
+    pub labels: BTreeMap<PathBuf, String>,
     pub active: usize,
     pub light: bool,
     pub patterns: Vec<String>,

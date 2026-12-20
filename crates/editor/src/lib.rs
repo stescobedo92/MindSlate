@@ -4,6 +4,7 @@ mod alignment;
 pub use alignment::Alignment;
 mod changes;
 mod document;
+pub mod explorer;
 mod project;
 pub use changes::*;
 pub use document::*;

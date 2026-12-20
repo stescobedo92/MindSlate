@@ -102,6 +102,8 @@ struct Snapshot {
 #[derive(Default)]
 pub struct Document {
     pub path: Option<PathBuf>,
+    /// A display label is independent of the path used for saving and Git.
+    pub label: Option<String>,
     pub bookmarks: BTreeSet<usize>,
     pub top: usize,
     pub left: usize,
@@ -151,6 +153,9 @@ impl Document {
         Ok(())
     }
     pub fn title(&self) -> &str {
+        self.label.as_deref().unwrap_or_else(|| self.filename())
+    }
+    pub fn filename(&self) -> &str {
         self.path
             .as_ref()
             .and_then(|p| p.file_name()?.to_str())
@@ -158,10 +163,20 @@ impl Document {
     }
     pub fn extension(&self) -> String {
         self.path
-            .as_ref()
+            .as_deref()
+            .or_else(|| self.label.as_deref().map(Path::new))
             .and_then(|p| p.extension()?.to_str())
             .unwrap_or("txt")
             .to_ascii_lowercase()
+    }
+    pub fn rename_tab(&mut self, name: &str) -> Result<()> {
+        let name = name.trim();
+        ensure!(
+            name.chars().count() <= 150 && !name.chars().any(char::is_control),
+            "Use a single line up to 150 characters"
+        );
+        self.label = (!name.is_empty() && name != self.filename()).then(|| name.to_owned());
+        Ok(())
     }
     pub fn dirty(&self) -> bool {
         self.saved != self.revision()

@@ -1,6 +1,8 @@
 //! Pure transformations. The desktop layer places results in an undoable
 //! buffer and only writes to disk when the user explicitly saves.
+mod layout;
 mod markdown;
+pub use layout::{detect, json_layout};
 mod xml;
 use anyhow::{Context, Result, bail, ensure};
 pub use markdown::*;
@@ -9,8 +11,8 @@ use sqlparser::{dialect::GenericDialect, parser::Parser};
 use std::collections::BTreeSet;
 
 pub fn format(text: &str, ext: &str, pretty: bool) -> Result<String> {
-    match ext {
-        "json" | "txt" => json(&serde_json::from_str(text)?, pretty),
+    match detect(text, ext)? {
+        "json" => json_layout(text, pretty),
         "yaml" | "yml" => {
             let value: Value = yaml_serde::from_str(text)?;
             if pretty {
@@ -51,7 +53,7 @@ pub fn json(value: &Value, pretty: bool) -> Result<String> {
 pub fn canonical(text: &str, ext: &str) -> Result<String> {
     match ext {
         "xml" | "svg" => xml::canonical(text),
-        "json" | "txt" => format(text, "json", true),
+        "json" | "txt" => json(&serde_json::from_str(text)?, true),
         _ => bail!("Semantic comparison requires JSON or XML"),
     }
 }
@@ -109,16 +111,28 @@ pub fn write_table(rows: &[Vec<String>]) -> Result<String> {
     Ok(String::from_utf8(writer.into_inner()?)?)
 }
 pub fn to_csv(text: &str) -> Result<String> {
-    let entries: Vec<serde_json::Map<String, Value>> = serde_json::from_str(text)?;
-    let keys: Vec<_> = entries
+    let value: Value = serde_json::from_str(text)?;
+    let entries = match &value {
+        Value::Array(items) => items.as_slice(),
+        _ => std::slice::from_ref(&value),
+    };
+    let records = entries
+        .iter()
+        .map(|entry| {
+            entry
+                .as_object()
+                .context("Expected a JSON object or an array of objects")
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let keys: Vec<_> = records
         .iter()
         .flat_map(|m| m.keys().cloned())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    ensure!(!keys.is_empty(), "Expected an array of objects");
+    ensure!(!keys.is_empty(), "No object fields to export");
     let mut rows = vec![keys.clone()];
-    for record in entries {
+    for record in records {
         rows.push(
             keys.iter()
                 .map(|k| match record.get(k) {
@@ -133,7 +147,7 @@ pub fn to_csv(text: &str) -> Result<String> {
 }
 
 pub fn tree(text: &str, ext: &str) -> Result<Vec<String>> {
-    if matches!(ext, "xml" | "svg") {
+    if matches!(ext, "xml" | "svg") || text.trim_start().starts_with('<') {
         return Ok(xml::canonical(text)?.lines().map(str::to_string).collect());
     }
     fn visit(value: &Value, key: &str, depth: usize, rows: &mut Vec<String>) {
@@ -177,6 +191,15 @@ mod tests {
     fn csv_quoting() {
         let s = to_csv(r#"[{"a":"one,two"},{"b":"four"}]"#).unwrap();
         assert_eq!(table(&s).unwrap()[1], ["one,two", ""]);
+    }
+    #[test]
+    fn csv_exports_a_single_configuration_as_one_row() {
+        let csv = to_csv(r#"{"app":"demo","ports":[80,443]}"#).unwrap();
+        let rows = table(&csv).unwrap();
+        assert_eq!(rows[0], ["app", "ports"]);
+        assert_eq!(rows[1], ["demo", "[80,443]"]);
+        assert!(to_csv("[{}, 1]").is_err());
+        assert!(to_csv("[]").is_err());
     }
     #[test]
     fn semantic_comparison() {

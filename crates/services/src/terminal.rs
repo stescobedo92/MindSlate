@@ -14,7 +14,7 @@ use std::{
 pub struct Terminal {
     child: Box<dyn Child + Send + Sync>,
     input: Box<dyn Write + Send>,
-    _master: Box<dyn MasterPty + Send>,
+    master: Box<dyn MasterPty + Send>,
     rx: Receiver<Vec<u8>>,
     parser: vt100::Parser,
     pub root: PathBuf,
@@ -33,7 +33,9 @@ impl Terminal {
         })?;
         let mut cmd = CommandBuilder::new(program);
         cmd.args(args);
-        cmd.cwd(root);
+        // Windows canonical paths carry an extended-length prefix. CMD treats
+        // it as a network share and silently starts in the Windows directory.
+        cmd.cwd(dunce::simplified(root));
         cmd.env("TERM", "xterm-256color");
         let mut reader = pair.master.try_clone_reader()?;
         let input = pair.master.take_writer()?;
@@ -52,7 +54,7 @@ impl Terminal {
             child,
             input,
             rx,
-            _master: pair.master,
+            master: pair.master,
             parser: vt100::Parser::new(10, 110, 1500),
             root: root.to_owned(),
             ended: false,
@@ -61,7 +63,9 @@ impl Terminal {
     }
     pub fn run(path: &Path) -> Result<Self> {
         let root = path.parent().context("No working directory")?;
-        let file = path.to_str().context("Invalid file name")?;
+        let file = dunce::simplified(path)
+            .to_str()
+            .context("Invalid file name")?;
         let (program, args) = match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
             "py" => (if cfg!(windows) { "python" } else { "python3" }, vec![file]),
             "js" | "mjs" | "cjs" | "ts" => ("node", vec![file]),
@@ -113,6 +117,24 @@ impl Terminal {
             changed = true;
         }
         changed
+    }
+    /// Keep the emulator and host PTY in agreement, including after a drag.
+    pub fn resize(&mut self, rows: u16, cols: u16) -> Result<()> {
+        let (rows, cols) = (rows.clamp(2, 256), cols.clamp(10, 512));
+        if self.ended || self.parser.screen().size() == (rows, cols) {
+            return Ok(());
+        }
+        self.master.resize(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        })?;
+        self.parser.screen_mut().set_size(rows, cols);
+        Ok(())
+    }
+    pub fn cursor(&self) -> (u16, u16) {
+        self.parser.screen().cursor_position()
     }
     pub fn write(&mut self, s: &str) -> Result<()> {
         self.input.write_all(s.as_bytes())?;
