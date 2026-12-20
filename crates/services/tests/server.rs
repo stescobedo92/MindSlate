@@ -1,33 +1,152 @@
-use slate_services::lsp::Client;
+//! Optional smoke tests against real language servers in disposable projects.
+use anyhow::{Context, Result, bail};
+use slate_services::lsp::{Client, location, rename};
 use std::{
     fs, thread,
     time::{Duration, Instant},
 };
 
-#[test]
-#[ignore = "requires gopls and Go on PATH"]
-fn go_definition() -> anyhow::Result<()> {
+fn definition(file: &str, text: &str, expected: usize) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
-    let path = root.join("main.go");
-    let text = "package main\nfunc hello() {}\nfunc main() { hello() }\n";
-    fs::write(root.join("go.mod"), "module example.org/test\n\ngo 1.22\n")?;
+    let path = root.join(file);
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap();
+    match ext {
+        "go" => fs::write(root.join("go.mod"), "module example.org/test\n\ngo 1.22\n")?,
+        "rs" => {
+            fs::create_dir(root.join("src"))?;
+            fs::write(
+                root.join("Cargo.toml"),
+                "[package]\nname = 'demo'\nversion = '0.1.0'\nedition = '2024'\n",
+            )?;
+        }
+        _ => {}
+    }
     fs::write(&path, text)?;
-    let mut client = Client::start(&root, &path, "go")?;
+    let usage = text.rfind("hello").context("Missing call site")?;
+    let row = text[..usage].matches('\n').count();
+    let column = text[..usage]
+        .rsplit('\n')
+        .next()
+        .unwrap()
+        .encode_utf16()
+        .count()
+        + 1;
+    let mut client = Client::start(&root, &path, ext)?;
     let mut request = None;
     let deadline = Instant::now() + Duration::from_secs(60);
+    let mut next = Instant::now();
+    let mut last = None;
     while Instant::now() < deadline {
         for v in client.poll()? {
             if request.is_some() && v["id"].as_u64() == request {
-                assert_eq!(v["result"][0]["range"]["start"]["line"], 1, "{v}");
+                let result = &v["result"];
+                let first = result.get(0).unwrap_or(result);
+                if let Some(found) = location(first) {
+                    assert_eq!(found.path.canonicalize()?, path);
+                    assert_eq!(found.row, expected);
+                    return Ok(());
+                }
+                // Some servers finish indexing after their initialization reply.
+                last = Some(v);
+                request = None;
+                next = Instant::now() + Duration::from_millis(500);
+            }
+        }
+        if client.ready && request.is_none() && Instant::now() >= next {
+            if client.version == 0 {
+                client.sync(text)?;
+            }
+            request = Some(client.request("definition", row, column, "")?);
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
+    bail!("Timed out resolving the call in {file}. Last reply {last:?}")
+}
+
+#[test]
+#[ignore = "requires gopls and Go on PATH"]
+fn go_definition() -> Result<()> {
+    definition(
+        "main.go",
+        "package main\nfunc hello() {}\nfunc main() { hello() }\n",
+        1,
+    )
+}
+
+#[test]
+#[ignore = "requires rust-analyzer on PATH"]
+fn rust_definition() -> Result<()> {
+    definition("src/main.rs", "fn hello() {}\nfn main() { hello(); }\n", 0)
+}
+
+#[test]
+#[ignore = "requires Pyright on PATH"]
+fn python_definition() -> Result<()> {
+    definition("example.py", "def hello():\n    pass\nhello()\n", 0)
+}
+
+#[test]
+#[ignore = "requires TypeScript and typescript-language-server on PATH"]
+fn javascript_definition() -> Result<()> {
+    definition("example.js", "function hello() {}\nhello();\n", 0)
+}
+
+#[test]
+#[ignore = "requires TypeScript and typescript-language-server on PATH"]
+fn typescript_definition() -> Result<()> {
+    definition("example.ts", "function hello(): void {}\nhello();\n", 0)
+}
+
+#[test]
+#[ignore = "requires Intelephense on PATH"]
+fn php_definition() -> Result<()> {
+    definition("example.php", "<?php\nfunction hello() {}\nhello();\n", 1)
+}
+
+#[test]
+#[ignore = "requires gopls and Go on PATH"]
+fn go_rename_review_and_undo() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let caller = root.join("main.go");
+    let target = root.join("helper.go");
+    let main = "package main\nfunc main() { hello() }\n";
+    let helper = "package main\nfunc hello() {}\n";
+    fs::write(
+        root.join("go.mod"),
+        "module example.org/rename\n\ngo 1.22\n",
+    )?;
+    fs::write(&caller, main)?;
+    fs::write(&target, helper)?;
+    let mut client = Client::start(&root, &caller, "go")?;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut request = None;
+    while Instant::now() < deadline {
+        for event in client.poll()? {
+            if request.is_some() && event["id"].as_u64() == request {
+                assert!(event["error"].is_null(), "{event}");
+                let plan = rename(&root, &event["result"])?;
+                assert_eq!(plan.0.len(), 2);
+                assert_eq!(fs::read_to_string(&caller)?, main);
+                assert_eq!(fs::read_to_string(&target)?, helper);
+                let undo = plan.apply(&root, &[])?;
+                assert_eq!(fs::read_to_string(&caller)?, main.replace("hello", "greet"));
+                assert_eq!(
+                    fs::read_to_string(&target)?,
+                    helper.replace("hello", "greet")
+                );
+                undo.apply(&root, &[])?;
+                assert_eq!(fs::read_to_string(&caller)?, main);
+                assert_eq!(fs::read_to_string(&target)?, helper);
                 return Ok(());
             }
         }
         if client.ready && request.is_none() {
-            client.sync(text)?;
-            request = Some(client.request("definition", 2, 15, "")?)
+            client.sync(main)?;
+            request = Some(client.request("rename", 1, 15, "greet")?);
         }
         thread::sleep(Duration::from_millis(40));
     }
-    anyhow::bail!("Timed out")
+    bail!("Timed out waiting for a project rename")
 }

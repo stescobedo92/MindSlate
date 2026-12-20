@@ -26,7 +26,7 @@ The [Windows screenshots](../examples/README.md) and [engineering guide](archite
 | --- | --- | --- |
 | Command and file search | Type `sort` in Ctrl+Shift+P. Use Ctrl+P and `prdjsn` to open `production.json`. | Ordered subsequence scoring, English labels, no command history |
 | Indexed project | Add a folder to `.gitignore`, refresh with F5 and check Ctrl+P and Ctrl+T. Close and reopen a saved file in the same folder. | In-memory path and symbol index, text searched on disk, manual refresh for external changes |
-| Optional language services | Enable Go on `main.go`. Test definition and references for `pending`. A rename opens review before writing. | One active document per server, external tools required, Go covered by a live integration test |
+| Optional language services | Enable Go on `main.go`. Test definition and references for `pending`. A rename opens review before writing. | One active document per server. Optional live tests cover six languages for definition and Go for multi-file rename. |
 | Diff and merge | Compare the JSON examples, move between changed ranges and copy a block. Compare the clipboard or choose semantic comparison. | Two-way merge between tabs. Clipboard and HEAD are sources only. Normalized views are read-only. |
 | Structured data | Extract `$.workspace.languages[1]`, inspect the XML tree and edit a CSV cell. Try invalid JSON for parser feedback. | Error location depends on the parser. Trees are expanded outlines. Normalization may lose comments and lexical details. |
 | Markdown | Toggle a task in `Notebook.md`, follow a wiki link, open backlinks and inspect the heading index. | A line-oriented preview, one template and first matching note by stem |
@@ -38,6 +38,6 @@ The [Windows screenshots](../examples/README.md) and [engineering guide](archite
 
 1. Test crash recovery, mixed endings, legacy encodings and external modifications with byte-for-byte fixtures.
 2. Introduce a shared layout model for wrapped and folded lines, column selections and multiple carets. Test grapheme clusters, bidirectional text and input methods.
-3. Retain language servers across tabs, synchronize documents incrementally and add integration fixtures for each mapped server.
+3. Retain language servers across tabs, synchronize documents incrementally and extend live tests to diagnostics and completions.
 4. Exercise clipboard, dialogs, input methods and accessibility on all six native desktops.
 5. Define isolation and permissions for extensions before attempting plugin migration.

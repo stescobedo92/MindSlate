@@ -23,6 +23,23 @@ pub fn language(ext: &str) -> Option<(&'static str, &'static str, &'static [&'st
         _ => return None,
     })
 }
+
+/// Windows npm publishes .cmd launchers. Only search absolute PATH entries
+/// for the fixed server names, never the open project or a relative path.
+#[cfg(windows)]
+fn windows_server(program: &str) -> Result<PathBuf> {
+    let path = std::env::var_os("PATH").context("Missing PATH")?;
+    for dir in std::env::split_paths(&path).filter(|dir| dir.is_absolute()) {
+        for suffix in ["exe", "cmd"] {
+            let candidate = dir.join(program).with_extension(suffix);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    bail!("Install {program} on PATH")
+}
+
 fn uri(path: &Path) -> Result<String> {
     Ok(Url::from_file_path(path)
         .map_err(|_| anyhow::anyhow!("Expected an absolute path"))?
@@ -76,7 +93,10 @@ impl Client {
         let (language, program, args) = language(ext).context("Unsupported language")?;
         let uri = uri(path)?;
         let base = self::uri(root)?;
+        #[cfg(not(windows))]
         let mut cmd = Command::new(program);
+        #[cfg(windows)]
+        let mut cmd = Command::new(windows_server(program)?);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

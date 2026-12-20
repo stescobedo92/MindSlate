@@ -76,6 +76,8 @@ The Code menu requests confirmation before enabling an extension in the current 
 | `js`, `jsx`, `ts`, `tsx` | `typescript-language-server --stdio` |
 | `php` | `intelephense --stdio` |
 
+Windows searches absolute PATH directories for a matching `.exe` or npm `.cmd` launcher. [Pyright](https://github.com/microsoft/pyright/blob/main/docs/installation.md), [TypeScript Language Server](https://github.com/typescript-language-server/typescript-language-server) and [Intelephense](https://intelephense.com/docs) require their own installations. Install TypeScript alongside the TypeScript server. Rust projects need the rust-analyzer component or a standalone executable matching the selected toolchain.
+
 The client starts for a saved document inside an enabled project. It uses JSON-RPC over stdio, UTF-16 positions, full text synchronization, a 220 ms edit delay and a 32 MiB incoming message limit. Activating another tab replaces the client. Requests cover definition, references, completion, signature help and rename. Diagnostics use push notifications. Response IDs and revisions guard pending requests. Servers may require additional tooling, configuration or protocol extensions.
 
 Rename accepts local text edits under the root and opens batch review. Resource operations and server-driven automatic apply requests are disabled. A server can run project code independently. Enable it only in trusted projects.
@@ -90,10 +92,11 @@ The runner requires saved files. It invokes Python, Node, Go, PHP, PowerShell, B
 
 ## Verification and distribution
 
-Run the checks in the [README](../README.md#development-status). The default suite covers shortcut dispatch, Unicode navigation, diff alignment, persistence, ignored files, conflicting edits, conversion, Markdown, protocol framing and a real child process through a PTY. The optional server test needs Go and `gopls` on the path.
+Run the checks in the [README](../README.md#development-status). The default suite covers shortcut dispatch, Unicode navigation, diff alignment, persistence, ignored files, conflicting edits, conversion, Markdown, protocol framing and a real child process through a PTY. The [optional server tests](../crates/services/tests/server.rs) resolve definitions for six languages in temporary projects. The Go rename test applies and undoes changes across two files. Running all optional tests requires the servers above and their runtimes on PATH. Use the second command to run only the Go cases.
 
 ```sh
 cargo test --locked -p slate-services --test server -- --ignored
+cargo test --locked -p slate-services --test server -- --ignored go_
 actionlint .github/workflows/desktop.yml
 ```
 
