@@ -472,21 +472,23 @@ impl Workbench {
             if active {
                 c.rect(x, y, end - x, m.step, p.highlight)
             }
-            let line = d.line(row);
+            let line = d.segment(row, d.left, m.cols);
             let start = d.offset(row, 0);
             let width = |col: usize| {
                 line.chars()
-                    .take(col)
+                    .take(col.saturating_sub(d.left))
                     .collect::<String>()
                     .replace('\t', "    ")
                     .width() as f32
             };
-            let left = width(d.left);
+
             let tx = x + 66.;
-            let screen = |n: usize| tx + (width(n) - left) * m.cell;
+            let screen = |n: usize| tx + width(n) * m.cell;
             if !selected.is_empty()
                 && selected.end > start
-                && selected.start <= start + line.chars().count()
+                && selected.start < start.saturating_add(d.left).saturating_add(m.cols)
+                && selected.start <= d.offset(row, usize::MAX)
+                && selected.end > start + d.left
             {
                 let from = screen(selected.start.saturating_sub(start)).max(tx);
                 let to = screen(selected.end - start).min(end);
@@ -524,18 +526,13 @@ impl Workbench {
                     },
                 )
             }
-            let mut text = line
-                .chars()
-                .skip(d.left)
-                .take(m.cols)
-                .collect::<String>()
-                .replace('\t', "    ");
+            let mut text = line.replace('\t', "    ");
             text.push('\n');
             let mut ranges = Vec::new();
             if let Ok(spans) = highlighter.highlight_line(&text, &self.syntax) {
                 let mut pos = 0;
                 for (style, word) in spans {
-                    let next = pos + word.chars().count();
+                    let next = pos + word.trim_end_matches('\n').chars().count();
                     let fg = style.foreground;
                     if next > pos && Some(fg) != theme.settings.foreground {
                         ranges.push(HighlightedRange {

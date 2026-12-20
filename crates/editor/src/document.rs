@@ -199,6 +199,46 @@ impl Document {
             .map(|l| l.to_string().trim_end_matches(['\n', '\r']).to_owned())
             .unwrap_or_default()
     }
+    /// Limit work per visible line even when a minified document has no line breaks.
+    pub fn segment(&self, row: usize, left: usize, width: usize) -> String {
+        let start = self.offset(row, left);
+        let end = self.offset(row, left.saturating_add(width));
+        self.current.body.slice(start..end).to_string()
+    }
+    pub fn word_boundary(&self, backward: bool) -> usize {
+        let mut it = self.current.body.chars_at(self.cursor());
+        if backward {
+            it.reverse();
+        }
+        let mut chars = it.peekable();
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        let mut n = 0;
+        if backward {
+            while chars.next_if(|c| c.is_whitespace()).is_some() {
+                n += 1;
+            }
+        }
+        if let Some(first) = chars.peek().copied()
+            && !first.is_whitespace()
+        {
+            while chars
+                .next_if(|c| !c.is_whitespace() && is_word(*c) == is_word(first))
+                .is_some()
+            {
+                n += 1;
+            }
+        }
+        if !backward {
+            while chars.next_if(|c| c.is_whitespace()).is_some() {
+                n += 1;
+            }
+        }
+        if backward {
+            self.cursor() - n
+        } else {
+            self.cursor() + n
+        }
+    }
     pub fn cursor(&self) -> usize {
         self.current.cursor
     }
@@ -327,6 +367,20 @@ mod tests {
         assert_eq!(d.cursor(), 1);
         d.go(100, false);
         assert_eq!(d.cursor(), 3);
+    }
+    #[test]
+    fn unicode_viewport_and_word_navigation() {
+        let mut d = Document::default();
+        d.edit("abc_33  mañana\n光明");
+        assert_eq!(d.segment(0, 8, 4), "maña");
+        assert_eq!(d.segment(1, 0, 5000), "光明");
+        assert_eq!(d.segment(9, 42, 1), "");
+        d.go(0, false);
+        assert_eq!(d.word_boundary(true), 0);
+        d.go(d.word_boundary(false), false);
+        assert_eq!(d.cursor(), 8);
+        assert_eq!(d.word_boundary(true), 0);
+        assert_eq!(d.word_boundary(false), 15);
     }
     #[test]
     fn round_trip() {

@@ -128,10 +128,24 @@ impl Workbench {
             anyhow::bail!("No results")
         }
         match p.mode {
-            Mode::Menu(_) | Mode::Command(Palette) => self.command(Cmd::ALL[index])?,
-            Mode::Command(Files) => self.open(&self.index.files[index].clone())?,
+            Mode::Menu(_) | Mode::Command(Palette) => {
+                self.command(*Cmd::ALL.get(index).context("Command changed")?)?
+            }
+            Mode::Command(Files) => self.open(
+                &self
+                    .index
+                    .files
+                    .get(index)
+                    .context("Index changed")?
+                    .clone(),
+            )?,
             Mode::Command(Symbols) => {
-                let item = self.index.symbols[index].clone();
+                let item = self
+                    .index
+                    .symbols
+                    .get(index)
+                    .context("Symbol index changed")?
+                    .clone();
                 self.open(&item.path)?;
                 self.jump(item.row)
             }
@@ -141,7 +155,12 @@ impl Workbench {
                 self.request(Rename, &p.query)?
             }
             Mode::Command(Patterns) => {
-                self.query = self.session.patterns[index].clone();
+                self.query = self
+                    .session
+                    .patterns
+                    .get(index)
+                    .context("Patterns changed")?
+                    .clone();
                 self.regex = true;
                 self.command(Find)?
             }
@@ -190,13 +209,18 @@ impl Workbench {
             }
             Mode::Cell(r, c) => {
                 if let Panel::Table(rows) = &mut self.panel {
-                    rows[r][c] = p.query;
+                    *rows
+                        .get_mut(r)
+                        .and_then(|row| row.get_mut(c))
+                        .context("Table changed")? = p.query;
                     let text = slate_formats::write_table(rows)?;
                     self.doc_mut().replace(&text)
                 }
             }
             Mode::Encoding => {
-                let enc = [Codec::Utf8, Codec::Utf8Bom, Codec::Utf16Le, Codec::Utf16Be][index];
+                let enc = *[Codec::Utf8, Codec::Utf8Bom, Codec::Utf16Le, Codec::Utf16Be]
+                    .get(index)
+                    .context("Unknown text encoding")?;
                 let d = self.doc_mut();
                 d.set_format(enc, d.crlf())
             }
@@ -225,13 +249,17 @@ impl Workbench {
             Action::Cell(r, c) => {
                 if let Panel::Table(rows) = &self.panel {
                     let mut p = Prompt::new(Mode::Cell(r, c));
-                    p.query = rows[r][c].clone();
+                    p.query = rows
+                        .get(r)
+                        .and_then(|row| row.get(c))
+                        .context("Table changed")?
+                        .clone();
                     self.prompt = Some(p);
                 }
             }
             Action::SelectRow(i) => match &self.panel {
                 Panel::List(_, items) => {
-                    let item = items[i].clone();
+                    let item = items.get(i).context("Results changed")?.clone();
                     if item.row != usize::MAX {
                         if !item.path.as_os_str().is_empty()
                             && Some(&item.path) != self.doc().path.as_ref()
@@ -241,7 +269,9 @@ impl Workbench {
                         self.jump(item.row)
                     }
                 }
-                Panel::Complete(items) => self.complete(items[i].clone())?,
+                Panel::Complete(items) => {
+                    self.complete(items.get(i).context("Suggestions changed")?.clone())?
+                }
                 _ => {}
             },
             Action::TerminalFocus => self.term_focus = true,

@@ -9,7 +9,7 @@ impl Workbench {
             Panel::List(_, rows) => rows.len(),
             Panel::Table(rows) => rows.len(),
             Panel::Complete(items) => items.len(),
-            Panel::Diff(diff) => diff.left.lines().count().max(diff.right.lines().count()),
+            Panel::Diff(diff) => diff.alignment.rows,
             _ => 0,
         }
     }
@@ -111,16 +111,19 @@ impl Workbench {
     }
     fn position_diff(&mut self) {
         if let Panel::Diff(diff) = &self.panel {
-            self.panel_top = diff
-                .blocks
-                .get(diff.current)
-                .map_or(0, |b| b.old.start.min(b.new.start).saturating_sub(4))
+            self.panel_top = diff.alignment.start(diff.current).saturating_sub(4)
         }
     }
     pub fn review_action(&mut self, action: Action) -> Result<()> {
         let Panel::Diff(diff) = &mut self.panel else {
             return Ok(());
         };
+        if matches!(action, Action::File(_) | Action::Exclude | Action::Apply) {
+            ensure!(
+                matches!(diff.source, Source::Batch) && self.file < self.plan.0.len(),
+                "Reopen the replacement preview"
+            );
+        }
         match action {
             Action::Hunk(by) => {
                 diff.current = cycle(diff.current, by, diff.blocks.len());
@@ -136,12 +139,15 @@ impl Workbench {
             }
             Action::Apply => {
                 let count = self.plan.0.iter().filter(|c| c.included).count();
+                ensure!(count != 0, "No files selected");
                 if !Self::ask(&format!("Apply reviewed changes to {count} files on disk?")) {
                     return Ok(());
                 }
                 let inverse = self.plan.apply(&self.session.root, &self.dirty_paths())?;
                 self.inverse = Some(inverse);
                 let plan = std::mem::take(&mut self.plan);
+                // Reload can fail if a file disappears after the write.
+                self.panel = Panel::None;
                 let changes = Batch(plan.0.into_iter().filter(|c| c.included).collect());
                 self.reload_batch(&changes)?;
                 self.status = format!("Updated {count} files · Undo last batch available")
@@ -164,6 +170,8 @@ impl Workbench {
                     bail!("Source is read only")
                 }
                 diff.blocks = slate_editor::blocks(&diff.left, &diff.right);
+                diff.alignment =
+                    slate_editor::Alignment::new(&diff.left, &diff.right, &diff.blocks);
                 diff.current = diff.current.min(diff.blocks.len().saturating_sub(1));
                 self.position_diff();
             }

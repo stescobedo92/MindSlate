@@ -322,21 +322,13 @@ impl Workbench {
         for (side, text) in [&d.left, &d.right].iter().enumerate() {
             let left = x + side as f32 * w / 2.;
             let old = side == 0;
-            for (row, line) in text
-                .lines()
-                .enumerate()
-                .skip(self.panel_top)
-                .take(((bottom - y) / 24.) as usize)
-            {
-                let top = y + (row - self.panel_top) as f32 * 24.;
-                let changed = d.blocks.iter().enumerate().find(|(_, b)| {
-                    if old {
-                        b.old.contains(&row)
-                    } else {
-                        b.new.contains(&row)
-                    }
-                });
-                if let Some((i, _)) = changed {
+            for display in (self.panel_top..d.alignment.rows).take(((bottom - y) / 24.) as usize) {
+                let top = y + (display - self.panel_top) as f32 * 24.;
+                let Some((row, line, changed)) = d.alignment.line(side, display, text) else {
+                    c.rect(left, top, w / 2., 24., p.chrome);
+                    continue;
+                };
+                if let Some(i) = changed {
                     c.rect(left, top, w / 2., 24., if old { p.minus } else { p.plus });
                     if i == d.current {
                         c.rect(left, top, 3., 24., if old { p.red } else { p.accent })

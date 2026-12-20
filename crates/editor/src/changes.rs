@@ -97,6 +97,10 @@ impl Batch {
                 end = m.end();
             }
             after.push_str(&before[end..]);
+            ensure!(
+                after.len() <= 16 * 1024 * 1024,
+                "Replacement exceeds file limit"
+            );
             if after != before {
                 size += before.len() + after.len();
                 ensure!(size <= 128 * 1024 * 1024, "Preview exceeds memory limit");

@@ -40,3 +40,28 @@ fn save_roundtrip_and_stale_guard() -> anyhow::Result<()> {
     assert_eq!(fs::read_to_string(&path)?, "modified");
     Ok(())
 }
+
+#[test]
+fn a_dirty_or_external_target_blocks_the_whole_batch() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?.join("project");
+    fs::create_dir(&root)?;
+    let inside = root.join("a.txt");
+    let outside = root.parent().unwrap().join("other.txt");
+    for path in [&inside, &outside] {
+        fs::write(path, "keep\r\n")?;
+    }
+    let re = pattern("keep", false, true)?;
+    let mut batch = Batch::preview(&[inside.clone(), outside.clone()], &re, "$1", false)?;
+    assert!(batch.apply(&root, &[]).is_err());
+    batch.0[1].included = false;
+    assert!(batch.apply(&root, std::slice::from_ref(&inside)).is_err());
+    assert_eq!(fs::read(&inside)?, b"keep\r\n");
+    let inverse = batch.apply(&root, &[])?;
+    assert_eq!(fs::read(&inside)?, b"$1\r\n");
+    assert_eq!(fs::read(&outside)?, b"keep\r\n");
+    fs::write(&inside, "new work")?;
+    assert!(inverse.apply(&root, &[]).is_err());
+    assert_eq!(fs::read(&inside)?, b"new work");
+    Ok(())
+}

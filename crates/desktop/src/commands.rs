@@ -102,6 +102,9 @@ pub fn shortcut(k: &Keystroke) -> Option<Cmd> {
         "_" => "-",
         s => s,
     };
+    if k.ctrl && matches!(k.key.as_str(), "+" | "=") {
+        return Some(Cmd::Bigger);
+    }
     Cmd::ALL.iter().copied().find(|cmd| {
         let binding = cmd.info().2;
         !binding.is_empty()
@@ -113,4 +116,39 @@ pub fn shortcut(k: &Keystroke) -> Option<Cmd> {
                 .next()
                 .is_some_and(|name| name.eq_ignore_ascii_case(key))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_displayed_shortcut_routes_to_its_own_command() {
+        for &cmd in Cmd::ALL {
+            let (group, title, keys) = cmd.info();
+            assert!(!title.is_empty() && !group.is_empty());
+            if keys.is_empty() {
+                continue;
+            }
+            let k = Keystroke {
+                key: keys.rsplit('+').next().unwrap().to_ascii_lowercase(),
+                ctrl: keys.contains("Ctrl+"),
+                alt: keys.contains("Alt+"),
+                shift: keys.contains("Shift+"),
+                cmd: false,
+                meta: false,
+            };
+            assert_eq!(shortcut(&k), Some(cmd), "{keys}");
+            if k.ctrl {
+                let mac = Keystroke {
+                    cmd: true,
+                    ctrl: false,
+                    ..k
+                };
+                assert_eq!(shortcut(&mac), Some(cmd), "{keys} on macOS");
+            }
+        }
+        assert_eq!(Cmd::Files.info().2, "Ctrl+P");
+        assert_eq!(Cmd::Palette.info().2, "Ctrl+Shift+P");
+    }
 }

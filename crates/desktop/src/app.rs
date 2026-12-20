@@ -56,17 +56,20 @@ pub struct Comparison {
     pub label: String,
     pub source: Source,
     pub blocks: Vec<Block>,
+    pub alignment: Alignment,
     pub current: usize,
 }
 impl Comparison {
     pub fn new(left: String, right: String, label: String, source: Source) -> Self {
         let blocks = blocks(&left, &right);
+        let alignment = Alignment::new(&left, &right, &blocks);
         Self {
             left,
             right,
             label,
             source,
             blocks,
+            alignment,
             current: 0,
         }
     }
@@ -325,6 +328,12 @@ impl Workbench {
     }
     pub fn rescan(&mut self) {
         let path = self.session.root.clone();
+        // A graphical launcher can start in the filesystem root.
+        if path.parent().is_none() {
+            self.scan = None;
+            self.status = "Open a project folder to index files".into();
+            return;
+        }
         let (tx, rx) = mpsc::channel();
         self.scan = Some(rx);
         thread::spawn(move || {
@@ -416,6 +425,9 @@ impl Workbench {
         self.activate(self.active.saturating_sub(usize::from(i < self.active)));
     }
     pub fn reveal(&mut self) {
+        if self.layout.width == 0. {
+            return;
+        }
         let (rows, cols) = (self.layout.rows.max(1), self.layout.cols.max(2));
         let doc = self.doc_mut();
         doc.top = doc
@@ -431,6 +443,9 @@ impl Workbench {
     }
     pub fn changed(&mut self) {
         self.language.changed = Some(Instant::now());
+        if matches!(self.panel, Panel::Complete(_)) {
+            self.panel = Panel::None;
+        }
         if matches!(self.panel, Panel::Preview(_)) {
             self.panel = Panel::Preview(slate_formats::markdown(&self.doc().text()));
         }
@@ -623,6 +638,7 @@ impl Workbench {
         let d = self.doc_mut();
         let (row, col, pos) = (d.row(), d.column(), d.cursor());
         let target = match k.key.as_str() {
+            "left" | "right" if k.ctrl || k.alt => Some(d.word_boundary(k.key == "left")),
             "left" => Some(pos.saturating_sub(1)),
             "right" => Some(pos + 1),
             "up" | "pageup" => Some(d.offset(
@@ -640,7 +656,11 @@ impl Workbench {
                 d.offset(row, usize::MAX)
             }),
             "backspace" | "delete" => {
-                d.delete(k.key == "backspace");
+                let back = k.key == "backspace";
+                if (k.ctrl || k.alt) && d.selection().is_empty() {
+                    d.go(d.word_boundary(back), true);
+                }
+                d.delete(back);
                 None
             }
             "enter" => {
@@ -683,7 +703,12 @@ impl Workbench {
         }
         let col = ((x - m.x - 66.) / m.cell).round() as usize + self.doc().left;
         let line = self.doc().line(row);
-        let n = column_at(&line, col);
+        let n = self.doc().left
+            + column_at(
+                &line.chars().skip(self.doc().left).collect::<String>(),
+                col - self.doc().left,
+            );
+        let n = n.min(line.chars().count());
         let doc = self.doc_mut();
         doc.go(doc.offset(row, n), extend);
         if count >= 3 {
@@ -744,4 +769,19 @@ pub fn column_at(line: &str, cell: usize) -> usize {
         }
     }
     line.chars().count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::column_at;
+
+    #[test]
+    fn hit_testing_uses_display_cells_and_returns_character_offsets() {
+        let line = "a\t文é";
+        assert_eq!(column_at(line, 3), 1);
+        assert_eq!(column_at(line, 5), 2);
+        assert_eq!(column_at(line, 6), 2);
+        assert_eq!(column_at(line, 7), 3);
+        assert_eq!(column_at(line, 99), 4);
+    }
 }

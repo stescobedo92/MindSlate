@@ -33,6 +33,35 @@ impl Workbench {
         Ok(())
     }
     pub fn request(&mut self, cmd: Cmd, name: &str) -> Result<()> {
+        // Local suggestions keep ordinary text editing useful without an LSP.
+        if cmd == Cmd::Complete && self.language.client.is_none() {
+            let d = self.doc();
+            let prefix = d.segment(d.row(), 0, d.column());
+            let prefix = prefix
+                .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .next()
+                .unwrap_or_default();
+            let mut words = std::collections::BTreeSet::new();
+            for row in d.row().saturating_sub(300)..(d.row() + 301).min(d.lines()) {
+                let line = d.segment(row, 0, 2048);
+                for word in line.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+                    if word.len() > prefix.len().max(1) && word.starts_with(prefix) {
+                        words.insert(word.to_owned());
+                    }
+                }
+            }
+            ensure!(!words.is_empty(), "No matching words in this document");
+            self.panel = Panel::Complete(
+                words
+                    .into_iter()
+                    .take(200)
+                    .map(|word| serde_json::json!({"label":word}))
+                    .collect(),
+            );
+            self.panel_top = 0;
+            self.status = "Suggestions from this document".into();
+            return Ok(());
+        }
         let method = match cmd {
             Cmd::References => "references",
             Cmd::Definition => "definition",
