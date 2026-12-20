@@ -6,6 +6,16 @@ These Windows captures use the native editor and [sample workspace](workspace). 
 cargo run --locked -p mindslate -- examples/workspace examples/workspace/Notebook.md examples/workspace/staging.json examples/workspace/production.json examples/workspace/main.go
 ```
 
+## MindSlate 0.1.4
+
+### Closing the editor
+
+On Windows, open the command palette with **Ctrl+Shift+P** and click the **×** in the title bar. With all documents saved, the editor should exit in one click. In a maximized window, the top-right corner is part of the button. In a restored window, the outer edge is reserved for resizing.
+
+![The Close button highlighted above the open command palette](screenshots/close-window.png)
+
+To check the unsaved changes prompt, start a fresh session with a copy of the sample workspace. Open a terminal and edit a document. Click the window's **×** and choose **No** to keep working. Verify that the edit and terminal are still available. Save the document and press **Alt+F4**. The window and its terminal process should both exit. Closing an individual tab should keep the editor open.
+
 ## MindSlate 0.1.3
 
 ### Source Control icons

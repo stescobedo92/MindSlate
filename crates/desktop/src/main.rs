@@ -5,6 +5,8 @@ mod canvas;
 mod commands;
 mod icons;
 mod languages;
+#[cfg(test)]
+mod lifecycle_tests;
 mod panes;
 mod render;
 mod source_control;
@@ -45,9 +47,6 @@ impl View for Editor {
     }
     fn render(&self, _: &AppContext) -> Box<dyn Element> {
         Surface::new(self.0.clone()).finish()
-    }
-    fn on_window_closed(&mut self, _: &mut ViewContext<Self>) {
-        self.0.borrow_mut().persist();
     }
 }
 impl TypedActionView for Editor {
@@ -93,13 +92,17 @@ fn approve(app: &AppContext, id: warpui::WindowId) -> ApproveTerminateResult {
     }
     ApproveTerminateResult::Terminate
 }
-fn main() -> Result<()> {
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
-        println!("MindSlate {}", env!("CARGO_PKG_VERSION"));
-        return Ok(());
-    }
-    let callbacks = platform::AppCallbacks {
+
+fn app_callbacks() -> platform::AppCallbacks {
+    platform::AppCallbacks {
         on_should_close_window: Some(Box::new(|id, app| approve(app, id))),
+        // WarpUI removes the native window and releases its views only when
+        // this callback is registered. It runs after the close was approved.
+        on_window_will_close: Some(Box::new(|_, app| {
+            if app.window_ids().next().is_none() {
+                app.terminate_app(platform::TerminationMode::Cancellable, None);
+            }
+        })),
         on_should_terminate_app: Some(Box::new(|_, app| {
             for id in app.window_ids() {
                 if matches!(approve(app, id), ApproveTerminateResult::Cancel) {
@@ -109,8 +112,15 @@ fn main() -> Result<()> {
             ApproveTerminateResult::Terminate
         })),
         ..Default::default()
-    };
-    platform::AppBuilder::new(callbacks, Box::new(Assets), None).run(|app| {
+    }
+}
+
+fn main() -> Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
+        println!("MindSlate {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    platform::AppBuilder::new(app_callbacks(), Box::new(Assets), None).run(|app| {
         app.add_window(
             warpui::AddWindowOptions {
                 title: Some("MindSlate".into()),

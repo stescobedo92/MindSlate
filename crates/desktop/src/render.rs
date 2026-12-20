@@ -322,9 +322,31 @@ impl Workbench {
             );
         }
         if let Some(prompt) = &self.prompt {
-            self.popup(c, p, prompt)
+            self.popup(c, p, prompt);
+        }
+        if !cfg!(target_os = "macos") {
+            self.window_controls(c);
         }
     }
+
+    // Hit testing visits the last controls first. Keep the title bar buttons
+    // above modal backdrops and extend Close to the maximized window's corner.
+    fn window_controls(&self, c: &mut Canvas) {
+        const WIDTH: f32 = 38.;
+        c.next();
+        for (i, (icon, action)) in [
+            (ico::CLOSE, Action::Quit),
+            (ico::MAXIMIZE, Action::Maximize),
+            (ico::MINIMIZE, Action::Minimize),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = self.layout.width - WIDTH * (i + 1) as f32;
+            self.icon_button(c, [x, 0., WIDTH, 41.], icon, action);
+        }
+    }
+
     fn chrome(&self, c: &mut Canvas, p: Colors) {
         use Cmd::*;
         let w = self.layout.width;
@@ -371,18 +393,6 @@ impl Workbench {
                 Action::Run(Palette),
                 false,
             );
-        }
-        if !cfg!(target_os = "macos") {
-            for (i, (text, action)) in [
-                (ico::MINIMIZE, Action::Minimize),
-                (ico::MAXIMIZE, Action::Maximize),
-                (ico::CLOSE, Action::Quit),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                self.icon_button(c, [w - 113. + 38. * i as f32, 3., 35., 34.], text, action)
-            }
         }
         c.rect(0., 41., w, 1., p.edge);
         c.rect(0., 42., w, 38., p.chrome);
