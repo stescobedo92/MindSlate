@@ -103,6 +103,10 @@ Rename accepts local text edits under the root and opens batch review. Resource 
 
 [Source Control](../crates/desktop/src/source_control.rs) reads the active folder or file parent on a worker. The [Git adapter](../crates/services/src/git/repository.rs) calls Git directly using argument arrays and literal pathspecs. It parses NUL-delimited porcelain v2 status, tracking counts and unmerged paths. A lightweight refresh runs every 25 seconds. The open panel requests branches, remotes, the latest 100 commits and 100 stashes every ten seconds. Changes reflect the index and files on disk.
 
+Each [Source Control tool](../crates/desktop/src/render/git/toolbar.rs) has an SVG mask, a hit target and a hover label. Menu commands use the same English titles and dispatch path as the icons. The branch, upstream, active view and affected files remain readable while the action rows collapse to fit a narrow inspector.
+
+The [transport adapter](../crates/services/src/git/transport.rs) first runs the requested Git command with the existing configuration. On a GitHub SSH public-key denial, it checks for a direct repository URL on `github.com` and a single effective destination. Clone also requires the requested destination to remain absent. For fetch, pull and push, the checkout must have just one remote. Push checks the push URL separately. Git resolves the proposed override before the command is retried once with a process-local `url.<https-url>.insteadOf` setting. The remote URL, SSH agent, keys and global Git configuration stay unchanged. Git handles HTTPS sign-in. A host-key verification failure, another host, an ambiguous target or an ordinary Git failure does not trigger recovery.
+
 Use a configured Git identity and credential helper. Terminal prompting is disabled. Clone accepts an absolute local repository directory, SSH or a credential-free HTTPS URL. Push can establish the first upstream on origin. Pull uses `--ff-only`. Merge uses Git's default strategy. Resolve conflicts in the affected files, save, stage and commit, or abort the merge. Use the terminal for advanced history editing and other Git operations outside the panel. Mutating operations can run the user's Git hooks.
 
 Before staging, committing or changing working files, the editor checks for unsaved buffers in the repository. After a worktree change, clean tabs reload and removed files become untitled buffers. The original contents of dirty tabs stay in memory. Switching projects discards stale worker responses.
@@ -122,6 +126,10 @@ cargo test --locked -p slate-services --test server -- --ignored
 cargo test --locked -p slate-services --test server -- --ignored go_
 # Windows with an existing PowerShell 7 profile using Oh My Posh
 cargo test --locked -p slate-services --test terminal -- --ignored
+# Optional live GitHub checks require SSH public-key rejection and HTTPS access.
+# The second check needs push permission. It uses --dry-run in a temporary clone.
+cargo test --locked -p slate-services --test git github_https_recovery -- --ignored
+cargo test --locked -p slate-services --lib github_push_dry_run -- --ignored
 actionlint .github/workflows/desktop.yml
 ```
 

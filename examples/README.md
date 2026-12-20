@@ -6,6 +6,26 @@ These Windows captures use the native editor and [sample workspace](workspace). 
 cargo run --locked -p mindslate -- examples/workspace examples/workspace/Notebook.md examples/workspace/staging.json examples/workspace/production.json examples/workspace/main.go
 ```
 
+## MindSlate 0.1.3
+
+### Source Control icons
+
+Open a working copy with **Ctrl+Shift+G**. The top row pairs the branch name with Clone, Fetch, Pull and Push. Hover over the cloud icon for **Fetch all**. The action names are also available in the Git menu and command palette.
+
+![Source Control with the Fetch all tooltip](screenshots/git-toolbar.png)
+
+The following Windows captures use a disposable copy of MindSlate with sample changes. The SSH endpoint rejected the key. Fetch retried over HTTPS and succeeded. The remote retained its SSH URL. An HTTPS sign-in may be required depending on your Git configuration and repository permissions.
+
+![Successful GitHub fetch over HTTPS with staged, modified and untracked files](screenshots/git-https.png)
+
+Choose the fork icon to open Branches. Hover over a row action to distinguish Switch, Merge and Delete. The red trash icon only deletes a merged local branch after confirmation.
+
+![Light theme showing the current, local and remote branches](screenshots/git-branches-light.png)
+
+Drag the inspector divider to the right. The synchronization and per-file actions move to separate rows to preserve the available width for file names.
+
+![A narrow Source Control panel with separate rows for actions](screenshots/git-compact.png)
+
 ## MindSlate 0.1.2
 
 The following Windows captures show the [ReadingList](ReadingList) sample in a disposable Git repository. The feature branches and local changes exist only in that demonstration checkout.
