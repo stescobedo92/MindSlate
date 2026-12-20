@@ -86,8 +86,9 @@ commands! {
     Revert,"Git","Revert current change","";
     Blame,"Git","Blame current line","";
     History,"Git","File history","";
-    Lsp,"Code","Toggle LSP for this language","";
-    ServerSetup,"Code","Language server settings","";
+    ServerSetup,"Code","Language servers","";
+    Lsp,"Code","Toggle current language server","";
+    AutoLsp,"Code","Pause automatic language servers","";
     RetryServer,"Code","Restart language server","";
     Diagnostics,"Code","Show diagnostics","";
     Definition,"Code","Go to definition","F12";

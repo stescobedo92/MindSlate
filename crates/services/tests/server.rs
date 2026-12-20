@@ -12,6 +12,10 @@ fn definition(file: &str, text: &str, expected: usize) -> Result<()> {
     let path = root.join(file);
     let ext = path.extension().and_then(|s| s.to_str()).unwrap();
     match ext {
+        "cs" => fs::write(
+            root.join("Example.csproj"),
+            r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>"#,
+        )?,
         "go" => fs::write(root.join("go.mod"), "module example.org/test\n\ngo 1.22\n")?,
         "rs" => {
             fs::create_dir(root.join("src"))?;
@@ -62,6 +66,16 @@ fn definition(file: &str, text: &str, expected: usize) -> Result<()> {
         thread::sleep(Duration::from_millis(40));
     }
     bail!("Timed out resolving the call in {file}. Last reply {last:?}")
+}
+
+#[test]
+#[ignore = "requires csharp-ls and a .NET 10 or later SDK"]
+fn csharp_definition() -> Result<()> {
+    definition(
+        "Demo.cs",
+        "class Demo {\n  static int hello() => 1;\n  int Test() => hello();\n}\n",
+        1,
+    )
 }
 
 #[test]

@@ -9,7 +9,7 @@ impl Workbench {
         let title = match &self.panel {
             Panel::Preview(_) => "Markdown preview",
             Panel::List(title, _) => title,
-            Panel::Code => "Language services",
+            Panel::Code => "Language servers",
             Panel::Settings => "Project settings",
             Panel::Table(_) => "CSV table  ·  Click a cell to edit",
             Panel::Complete(_) => "Completion suggestions",
@@ -157,88 +157,7 @@ impl Workbench {
                     )
                 }
             }
-            Panel::Code => {
-                let ext = self.doc().extension();
-                let enabled = self.session.languages.contains(&ext);
-                let service = slate_services::lsp::language(&ext);
-                let ready = self
-                    .language
-                    .client
-                    .as_ref()
-                    .is_some_and(|client| client.ready);
-                let status = if ready {
-                    "Ready"
-                } else if self.language.client.is_some() {
-                    "Starting…"
-                } else if self.language.failure.is_some() {
-                    "Unavailable"
-                } else {
-                    "Off"
-                };
-                let mut top = y;
-                let mut label = |text: &str, fg| {
-                    c.label([x + 16., top, w - 28.], text, self.fonts.ui, 13., fg);
-                    top += 24.;
-                };
-                label(&format!("{}   ·   {status}", ext.to_uppercase()), p.accent);
-                if let Some((_, server, _)) = service {
-                    label(&format!("Server   {server}"), p.fg);
-                    if self.language_path().is_none() {
-                        label("Save the file inside an open project.", p.orange);
-                    } else if let Some(message) = &self.language.failure {
-                        label(message, p.red);
-                        label("Check PATH and restart the server.", p.soft);
-                    } else if !enabled {
-                        label("Enable for this project to use diagnostics,", p.soft);
-                        label("rename, hints and semantic navigation.", p.soft);
-                    } else if ready {
-                        label(
-                            &format!("{} diagnostics", self.language.errors.len()),
-                            p.soft,
-                        );
-                    }
-                } else {
-                    label("Local suggestions and text search are available.", p.soft);
-                    label("Server support requires a saved code file.", p.orange);
-                    label("Rust, Go, Python, PHP, JavaScript or TypeScript", p.soft);
-                }
-                top += 8.;
-                let mut commands = vec![];
-                if service.is_some() && self.language_path().is_some() {
-                    commands.push((
-                        if enabled {
-                            "Disable language server"
-                        } else {
-                            "Enable language server"
-                        },
-                        Cmd::Lsp,
-                    ));
-                    if enabled {
-                        commands.push(("Restart language server", Cmd::RetryServer));
-                    }
-                    if ready {
-                        commands.push(("Show diagnostics", Cmd::Diagnostics));
-                    }
-                } else {
-                    commands.push(("Open folder", Cmd::Folder));
-                    commands.push(("Save as", Cmd::SaveAs));
-                }
-                commands.push(("Completion suggestions", Cmd::Complete));
-                commands.push(("Find references", Cmd::References));
-                for (i, (name, cmd)) in commands.into_iter().enumerate() {
-                    if top + 30. > bottom {
-                        break;
-                    }
-                    self.button(
-                        c,
-                        [x + 10., top, w - 20., 29.],
-                        name,
-                        Action::Run(cmd),
-                        i == 0,
-                    );
-                    top += 34.;
-                }
-            }
+            Panel::Code => self.language_list(c, p, x, w, y, bottom),
             Panel::Settings => {
                 for (i, cmd) in [
                     Cmd::Theme,

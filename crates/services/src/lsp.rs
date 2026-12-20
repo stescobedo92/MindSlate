@@ -12,33 +12,8 @@ use std::{
 };
 use url::Url;
 
-pub fn language(ext: &str) -> Option<(&'static str, &'static str, &'static [&'static str])> {
-    Some(match ext {
-        "rs" => ("rust", "rust-analyzer", &[]),
-        "py" => ("python", "pyright-langserver", &["--stdio"]),
-        "ts" | "tsx" => ("typescript", "typescript-language-server", &["--stdio"]),
-        "js" | "jsx" => ("javascript", "typescript-language-server", &["--stdio"]),
-        "php" => ("php", "intelephense", &["--stdio"]),
-        "go" => ("go", "gopls", &[]),
-        _ => return None,
-    })
-}
-
-/// Windows npm publishes .cmd launchers. Only search absolute PATH entries
-/// for the fixed server names, never the open project or a relative path.
-#[cfg(windows)]
-fn windows_server(program: &str) -> Result<PathBuf> {
-    let path = std::env::var_os("PATH").context("Missing PATH")?;
-    for dir in std::env::split_paths(&path).filter(|dir| dir.is_absolute()) {
-        for suffix in ["exe", "cmd"] {
-            let candidate = dir.join(program).with_extension(suffix);
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
-    }
-    bail!("Install {program} on PATH")
-}
+mod registry;
+pub use registry::{SERVERS, Server, for_extension, language, marker, project};
 
 fn uri(path: &Path) -> Result<String> {
     Ok(Url::from_file_path(path)
@@ -82,6 +57,8 @@ pub struct Client {
     send: Sender<Value>,
     events: Receiver<Result<Value>>,
     pub path: PathBuf,
+    pub root: PathBuf,
+    pub server: &'static Server,
     pub uri: String,
     pub ready: bool,
     pub version: i64,
@@ -90,13 +67,22 @@ pub struct Client {
 }
 impl Client {
     pub fn start(root: &Path, path: &Path, ext: &str) -> Result<Self> {
+        let server = for_extension(ext).context("Unsupported language")?;
+        let executable = server
+            .executable()
+            .with_context(|| format!("Install {} on PATH", server.program))?;
+        Self::launch(root, path, ext, &executable)
+    }
+    pub fn launch(root: &Path, path: &Path, ext: &str, executable: &Path) -> Result<Self> {
+        let server = for_extension(ext).context("Unsupported language")?;
         let (language, program, args) = language(ext).context("Unsupported language")?;
+        ensure!(
+            executable.is_absolute() && !executable.canonicalize()?.starts_with(root),
+            "Choose an installed server outside the project"
+        );
         let uri = uri(path)?;
         let base = self::uri(root)?;
-        #[cfg(not(windows))]
-        let mut cmd = Command::new(program);
-        #[cfg(windows)]
-        let mut cmd = Command::new(windows_server(program)?);
+        let mut cmd = Command::new(executable);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -104,7 +90,7 @@ impl Client {
         }
         let mut process = cmd
             .args(args)
-            .current_dir(root)
+            .current_dir(dunce::simplified(root))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -139,6 +125,8 @@ impl Client {
             send,
             events,
             path: path.to_owned(),
+            root: root.to_owned(),
+            server,
             uri,
             ready: false,
             version: 0,
@@ -182,6 +170,26 @@ impl Client {
             }
         }
         Ok(messages)
+    }
+    /// Keep the initialized workspace while switching between source tabs.
+    pub fn attach(&mut self, path: &Path, ext: &str) -> Result<()> {
+        let (language, _, _) = language(ext).context("Unsupported language")?;
+        ensure!(
+            for_extension(ext) == Some(self.server),
+            "Incompatible language server"
+        );
+        if self.path == path && self.language == language {
+            return Ok(());
+        }
+        let next = uri(path)?;
+        if self.version > 0 {
+            self.send.send(json!({"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":self.uri}}}))?;
+        }
+        self.path = path.to_owned();
+        self.uri = next;
+        self.version = 0;
+        self.language = language;
+        Ok(())
     }
     pub fn sync(&mut self, text: &str) -> Result<()> {
         ensure!(self.ready, "Waiting for the language server");

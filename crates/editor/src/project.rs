@@ -165,7 +165,8 @@ pub struct Session {
     pub active: usize,
     pub light: bool,
     pub patterns: Vec<String>,
-    pub languages: BTreeSet<String>,
+    pub disabled_languages: BTreeSet<String>,
+    pub lsp_paused: bool,
     pub font_size: u8,
 }
 impl Session {

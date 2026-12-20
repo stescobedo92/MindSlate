@@ -7,7 +7,7 @@ use crate::{app::*, commands::Cmd};
 use anyhow::{Context, Result, ensure};
 use rfd::FileDialog;
 use slate_editor::{Document, Location, pattern};
-use slate_services::{git, lsp, terminal::Terminal};
+use slate_services::{git, terminal::Terminal};
 use std::{collections::HashSet, path::PathBuf};
 
 impl Workbench {
@@ -125,7 +125,7 @@ impl Workbench {
                     self.handle(action)?
                 }
             }
-            Rename if self.language.client.is_none() => {
+            Rename if self.language.client.is_none() || self.language.project_only => {
                 self.panel = Panel::Code;
                 self.report("Enable a language server before renaming a symbol");
             }
@@ -137,6 +137,7 @@ impl Workbench {
                     if p.query.is_empty() {
                         p.query = self.query.clone()
                     }
+                    p.select_all = p.local() && !p.query.is_empty();
                 }
                 if cmd == Extract {
                     p.query = "$.".into();
@@ -308,37 +309,29 @@ impl Workbench {
                 };
                 self.info(cmd.info().1, text.lines().map(String::from).collect());
             }
-            ServerSetup => self.panel = Panel::Code,
+            ServerSetup => {
+                self.panel = Panel::Code;
+                self.panel_top = 0;
+            }
             RetryServer => {
                 self.panel = Panel::Code;
-                ensure!(
-                    self.session.languages.contains(&self.doc().extension())
-                        && self.language_path().is_some(),
-                    "Enable this language first"
-                );
                 self.language = Language::default();
+                self.catalog.refresh();
             }
             Lsp => {
                 self.panel = Panel::Code;
-                ensure!(
-                    self.language_path().is_some(),
-                    "Open a supported, saved file inside its project folder"
-                );
-                let ext = self.doc().extension();
-                let (language, _, _) =
-                    lsp::language(&ext).context("No language server mapping for this file")?;
-                if !self.session.languages.remove(&ext) {
-                    if !Self::ask(&format!(
-                        "Start the {language} language server for this trusted project? It may execute project tools."
-                    )) {
-                        return Ok(());
-                    }
-                    self.session.languages.insert(ext);
-                }
-                self.language = Language::default();
-                self.status = "Language settings updated".into();
+                let target = self
+                    .server_target()
+                    .context("Open a supported language or project file")?;
+                self.toggle_server(target.server);
             }
-            Diagnostics if self.language.client.is_none() => {
+            AutoLsp => {
+                self.session.lsp_paused = !self.session.lsp_paused;
+                self.reset_language();
+                self.panel = Panel::Code;
+                self.panel_top = 0;
+            }
+            Diagnostics if self.language.client.is_none() || self.language.project_only => {
                 self.panel = Panel::Code;
                 self.report("Enable a language server to receive diagnostics");
             }
@@ -364,29 +357,23 @@ impl Workbench {
                     (self.doc().title().to_owned(), Terminal::run(&self.path()?)?)
                 } else {
                     let program = match cmd {
-                        PowerShell => {
-                            if cfg!(windows) {
-                                "powershell.exe"
-                            } else {
-                                "pwsh"
-                            }
-                        }
-                        CommandPrompt => "cmd.exe",
-                        Wsl => "wsl.exe",
-                        _ => {
-                            if cfg!(windows) {
-                                "powershell.exe"
-                            } else {
-                                "/bin/sh"
-                            }
-                        }
+                        CommandPrompt => PathBuf::from("cmd.exe"),
+                        Wsl => PathBuf::from("wsl.exe"),
+                        PowerShell => Terminal::powershell(),
+                        _ if cfg!(windows) => Terminal::powershell(),
+                        _ => PathBuf::from("/bin/sh"),
                     };
                     (
                         program
-                            .trim_end_matches(".exe")
-                            .trim_start_matches("/bin/")
-                            .to_owned(),
-                        Terminal::start(&root, program, &[])?,
+                            .file_stem()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned(),
+                        Terminal::start(
+                            &root,
+                            program.to_str().context("Invalid shell path")?,
+                            &[],
+                        )?,
                     )
                 };
                 self.terminals.add(&title, t);

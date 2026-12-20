@@ -4,6 +4,7 @@ mod app;
 mod canvas;
 mod commands;
 mod icons;
+mod languages;
 mod panes;
 mod render;
 mod terminals;

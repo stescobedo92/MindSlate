@@ -1,6 +1,6 @@
 use crate::{app::*, canvas::Action, commands::Cmd};
 use anyhow::{Context, Result, ensure};
-use slate_editor::{Encoding as Codec, fuzzy, pattern};
+use slate_editor::{Encoding as Codec, SearchAction, fuzzy, pattern};
 use std::{sync::mpsc, thread};
 use warpui::keymap::Keystroke;
 
@@ -44,12 +44,20 @@ impl Workbench {
                     }
                     add(
                         i,
-                        if *cmd == Lsp {
-                            if self.session.languages.contains(&self.doc().extension()) {
-                                "Disable language server".into()
-                            } else {
-                                "Enable language server".into()
-                            }
+                        if *cmd == AutoLsp && self.session.lsp_paused {
+                            "Resume automatic language servers".into()
+                        } else if *cmd == Lsp
+                            && let Some(t) = self.server_target()
+                        {
+                            format!(
+                                "{} {} server",
+                                if self.session.disabled_languages.contains(t.server.id) {
+                                    "Enable"
+                                } else {
+                                    "Disable"
+                                },
+                                t.server.name
+                            )
                         } else {
                             name.into()
                         },
@@ -109,9 +117,49 @@ impl Workbench {
         choices.sort_by_key(|c| c.0);
         choices.into_iter().map(|(_, c)| c).collect()
     }
+    pub fn search_action(&mut self, op: SearchAction) -> Result<()> {
+        let p = self
+            .prompt
+            .as_mut()
+            .filter(|p| p.local())
+            .context("Open Find or Replace")?;
+        let n = p
+            .matches
+            .apply(&mut self.docs[self.active], op, &p.replacement)?;
+        if n > 0 {
+            self.status = format!("Replaced {n} {}", if n == 1 { "match" } else { "matches" });
+        }
+        p.select_all = false;
+        Ok(())
+    }
     pub fn prompt_key(&mut self, k: Keystroke) -> Result<()> {
         let p = self.prompt.as_mut().unwrap();
         let key = k.key.to_lowercase();
+        if p.local() {
+            match key.as_str() {
+                "z" if k.ctrl || k.cmd => {
+                    if k.shift {
+                        self.doc_mut().redo()
+                    } else {
+                        self.doc_mut().undo()
+                    }
+                    return Ok(());
+                }
+                "f3" | "enter" => {
+                    let op = if k.shift {
+                        SearchAction::Previous
+                    } else if key == "enter" && p.double() && (k.cmd || k.ctrl) && k.alt {
+                        SearchAction::All
+                    } else if key == "enter" && p.second {
+                        SearchAction::Replace
+                    } else {
+                        SearchAction::Next
+                    };
+                    return self.search_action(op);
+                }
+                _ => {}
+            }
+        }
         match key.as_str() {
             "backspace" => {
                 if k.ctrl {
@@ -131,7 +179,10 @@ impl Workbench {
             }
             "up" => p.selected = p.selected.saturating_sub(1),
             "down" => p.selected += 1,
-            "tab" if p.double() => p.second = !p.second,
+            "tab" if p.double() => {
+                p.select_all = false;
+                p.second = !p.second;
+            }
             "r" if k.alt && p.search() => self.regex = !self.regex,
             "c" if k.alt && p.search() => self.case = !self.case,
             "enter" => self.submit(None)?,
@@ -211,17 +262,6 @@ impl Workbench {
                 self.query = p.query;
                 let re = pattern(&self.query, self.regex, self.case)?;
                 match cmd {
-                    Find => self.command(Next)?,
-                    Replace => {
-                        let s = self.doc().text();
-                        let replacement = if self.regex {
-                            re.replace_all(&s, p.replacement.as_str())
-                        } else {
-                            re.replace_all(&s, regex::NoExpand(&p.replacement))
-                        };
-                        ensure!(replacement != s, "No changes");
-                        self.doc_mut().replace(&replacement);
-                    }
                     Project | Batch => {
                         ensure!(self.explorer.is_some(), "Open a project folder first");
                         ensure!(
@@ -277,6 +317,7 @@ impl Workbench {
             Action::Case => self.case = !self.case,
             Action::Field(second) => {
                 if let Some(p) = &mut self.prompt {
+                    p.select_all = false;
                     p.second = second
                 }
             }

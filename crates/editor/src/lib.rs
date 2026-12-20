@@ -6,6 +6,8 @@ mod changes;
 mod document;
 pub mod explorer;
 mod project;
+mod search;
 pub use changes::*;
 pub use document::*;
 pub use project::*;
+pub use search::{Search, SearchAction};

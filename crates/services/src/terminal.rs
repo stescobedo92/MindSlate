@@ -1,3 +1,4 @@
+mod style;
 use anyhow::{Context, Result, bail};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use regex::Regex;
@@ -10,6 +11,7 @@ use std::{
     },
     thread,
 };
+pub use style::{Run, Style};
 
 pub struct Terminal {
     child: Box<dyn Child + Send + Sync>,
@@ -23,6 +25,28 @@ pub struct Terminal {
 }
 
 impl Terminal {
+    /// Use the user's modern profile if available. Falling back to the inbox
+    /// shell still allows editing on Windows without a PowerShell 7 install.
+    pub fn powershell() -> PathBuf {
+        crate::program::installed("pwsh", false).unwrap_or_else(|| {
+            if cfg!(windows) {
+                "powershell.exe".into()
+            } else {
+                "pwsh".into()
+            }
+        })
+    }
+    pub fn styled_row(&self, row: u16, fg: u32, bg: u32) -> Vec<Run> {
+        style::runs(self.parser.screen(), row, fg, bg)
+    }
+    pub fn cursor_visible(&self) -> bool {
+        let s = self.parser.screen();
+        s.scrollback() == 0 && !s.hide_cursor()
+    }
+    pub fn rows(&self) -> u16 {
+        self.parser.screen().size().0
+    }
+
     /// Spawn the program directly. Filenames are arguments, never shell source.
     pub fn start(root: &Path, program: &str, args: &[&str]) -> Result<Self> {
         let pair = native_pty_system().openpty(PtySize {
@@ -36,7 +60,14 @@ impl Terminal {
         // Windows canonical paths carry an extended-length prefix. CMD treats
         // it as a network share and silently starts in the Windows directory.
         cmd.cwd(dunce::simplified(root));
+        // A noninteractive launcher may have disabled ANSI for its own output.
+        // An interactive PTY has a real color-capable screen.
+        if std::env::var_os("TERM").is_some_and(|v| v == "dumb") {
+            cmd.env_remove("NO_COLOR");
+        }
         cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+        cmd.env("TERM_PROGRAM", "MindSlate");
         let mut reader = pair.master.try_clone_reader()?;
         let input = pair.master.take_writer()?;
         let child = pair.slave.spawn_command(cmd)?;
@@ -66,17 +97,14 @@ impl Terminal {
         let file = dunce::simplified(path)
             .to_str()
             .context("Invalid file name")?;
+        let shell = Self::powershell();
         let (program, args) = match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
             "py" => (if cfg!(windows) { "python" } else { "python3" }, vec![file]),
             "js" | "mjs" | "cjs" | "ts" => ("node", vec![file]),
             "go" => ("go", vec!["run", file]),
             "php" => ("php", vec![file]),
             "ps1" => (
-                if cfg!(windows) {
-                    "powershell.exe"
-                } else {
-                    "pwsh"
-                },
+                shell.to_str().context("Invalid PowerShell path")?,
                 vec!["-NoProfile", "-File", file],
             ),
             "sh" => ("bash", vec![file]),
@@ -167,6 +195,12 @@ pub fn source_location(line: &str) -> Option<(PathBuf, usize)> {
         Regex::new(r#"(?:(?:File )?"([^"]+)", line |((?:[A-Za-z]:)?[^\s()"]+?):)(\d+)"#).unwrap()
     });
     let c = LOCATION.captures(line)?;
+    // A right-aligned prompt often ends with a clock, e.g. 12:27:01.
+    if c.get(2)
+        .is_some_and(|s| s.as_str().chars().all(|ch| ch.is_ascii_digit()))
+    {
+        return None;
+    }
     Some((
         PathBuf::from(c.get(1).or(c.get(2))?.as_str()),
         c[3].parse::<usize>().ok()?.saturating_sub(1),
@@ -178,6 +212,7 @@ mod tests {
     use super::*;
     #[test]
     fn parse_error() {
+        assert_eq!(source_location("in pwsh at 12:27:01"), None);
         assert_eq!(
             source_location("  --> src/main.rs:38:3"),
             Some(("src/main.rs".into(), 37))

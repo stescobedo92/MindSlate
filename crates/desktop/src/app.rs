@@ -25,6 +25,7 @@ use warpui::{SingletonEntity, ViewContext, fonts::Cache, keymap::Keystroke};
 
 #[derive(Default)]
 pub struct Language {
+    pub project_only: bool,
     pub queued: Option<(Cmd, String, u64, usize)>,
     pub failure: Option<String>,
     pub client: Option<lsp::Client>,
@@ -91,6 +92,7 @@ pub enum Mode {
 pub struct Prompt {
     pub origin: (f32, f32),
     pub select_all: bool,
+    pub matches: Search,
     pub mode: Mode,
     pub query: String,
     pub replacement: String,
@@ -103,6 +105,7 @@ impl Prompt {
             mode,
             origin: (12., 40.),
             select_all: false,
+            matches: Search::default(),
             query: String::new(),
             replacement: String::new(),
             second: false,
@@ -111,13 +114,20 @@ impl Prompt {
     }
     pub fn input(&mut self) -> &mut String {
         if std::mem::take(&mut self.select_all) {
-            self.query.clear();
+            if self.second {
+                self.replacement.clear();
+            } else {
+                self.query.clear();
+            }
         }
         if self.second {
             &mut self.replacement
         } else {
             &mut self.query
         }
+    }
+    pub fn local(&self) -> bool {
+        matches!(self.mode, Mode::Command(Cmd::Find | Cmd::Replace))
     }
     pub fn double(&self) -> bool {
         matches!(self.mode, Mode::Command(Cmd::Replace | Cmd::Batch))
@@ -172,6 +182,7 @@ pub struct Workbench {
     pub show_term: bool,
     pub term_focus: bool,
     pub language: Language,
+    pub catalog: crate::languages::Catalog,
     pub base: Option<String>,
     pub git_blocks: Vec<Block>,
     pub git_pending: Option<Receiver<Option<String>>>,
@@ -212,12 +223,37 @@ impl Workbench {
             ])
             .unwrap_or(mono);
             let bold = load(&["Segoe UI Semibold", "Helvetica Neue Medium"]).unwrap_or(ui);
-            let font = cache.select_font(mono, Default::default());
-            let advance = cache
-                .glyph_for_char(font, 'M', false)
-                .and_then(|(g, _)| cache.glyph_advance(font, 100., g).ok())
-                .map_or(0.6, |v| v.x() / 100.);
+            let terminal = load(&[
+                "FiraCode Nerd Font Mono",
+                "MesloLGS Nerd Font Mono",
+                "JetBrainsMono Nerd Font Mono",
+                "CaskaydiaCove Nerd Font Mono",
+                "Hack Nerd Font Mono",
+                "CaskaydiaMono Nerd Font",
+                "MesloLGS NF",
+                "FiraCode Nerd Font",
+                "MesloLGS Nerd Font",
+                "JetBrainsMono Nerd Font",
+                "Hack Nerd Font",
+                "CaskaydiaCove Nerd Font",
+                "SauceCodePro Nerd Font Mono",
+            ])
+            .unwrap_or(mono);
+            let measure = |family| {
+                let font = cache.select_font(family, Default::default());
+                cache
+                    .glyph_for_char(font, 'M', false)
+                    .and_then(|(g, _)| cache.glyph_advance(font, 100., g).ok())
+                    .map_or(0.6, |v| v.x() / 100.)
+            };
+            let advance = measure(mono);
+            let terminal_advance = measure(terminal);
+            let face = cache.select_font(terminal, Default::default());
+            let nerd = cache.glyph_for_char(face, '\u{e0b0}', false).is_some();
             Fonts {
+                terminal,
+                terminal_advance,
+                nerd,
                 mono,
                 ui,
                 bold,
@@ -260,6 +296,7 @@ impl Workbench {
             show_term: false,
             term_focus: false,
             language: Language::default(),
+            catalog: Default::default(),
             base: None,
             git_blocks: vec![],
             git_pending: None,
@@ -275,7 +312,9 @@ impl Workbench {
             syntax: SyntaxSet::load_defaults_newlines(),
             themes: ThemeSet::load_defaults(),
         };
+        state.catalog.refresh();
         state.workspace(&root);
+        state.catalog.explicit = !args.is_empty();
         for path in args.into_iter().filter(|p| !p.is_dir()) {
             if let Err(e) = state.open(&path) {
                 state.status = format!("Open failed · {e}")
@@ -330,6 +369,8 @@ impl Workbench {
             return;
         }
         self.persist();
+        self.catalog.explicit = true;
+        self.catalog.project = None;
         self.session = Session::load(&root);
         self.session.font_size = self.session.font_size.clamp(11, 26);
         self.docs = self
@@ -359,6 +400,7 @@ impl Workbench {
     }
     pub fn close_folder(&mut self) {
         self.persist();
+        self.catalog.project = None;
         self.session = Session {
             light: self.session.light,
             font_size: self.session.font_size,
@@ -411,7 +453,7 @@ impl Workbench {
         self.prompt = None;
         self.term_focus = false;
         self.panel_top = 0;
-        self.language = Language::default();
+        self.reset_language();
         self.git_blocks.clear();
         self.base = None;
         self.git_pending = None;
@@ -525,6 +567,9 @@ impl Workbench {
         self.reveal();
     }
     pub fn changed(&mut self) {
+        if self.doc().path.is_none() && (self.language.project_only || self.doc().is_empty()) {
+            self.reset_language();
+        }
         self.language.changed = Some(Instant::now());
         if matches!(self.panel, Panel::Complete(_)) {
             self.panel = Panel::None;
@@ -558,6 +603,12 @@ impl Workbench {
             dirty = true;
         }
         if let Some((index, complete)) = self.scan.as_mut().and_then(Scan::poll) {
+            if !complete {
+                self.catalog.project = lsp::project(&index.files);
+                if self.doc().path.is_none() {
+                    self.reset_language();
+                }
+            }
             self.index = Arc::new(index);
             if complete {
                 self.scan = None;
@@ -594,7 +645,7 @@ impl Workbench {
             && let Err(e) = self.terminals.resize(
                 self.layout.width,
                 self.layout.height - 28. - self.layout.bottom,
-                self.fonts.advance,
+                self.fonts.terminal_advance,
             )
         {
             self.status = e.to_string();
@@ -606,6 +657,10 @@ impl Workbench {
         {
             self.refresh_gutter();
             self.language.changed = None;
+            dirty = true;
+        }
+        if self.catalog.poll() {
+            self.reset_language();
             dirty = true;
         }
         match self.check_lsp() {
@@ -675,6 +730,7 @@ impl Workbench {
                 self.command(cmd)?
             }
             Action::Key(k) => self.key(k)?,
+            Action::Search(op) => self.search_action(op)?,
             Action::Text(s) => self.insert(&s)?,
             Action::Drop(paths) => {
                 for path in paths {
@@ -737,6 +793,11 @@ impl Workbench {
                     self.open(&path)?;
                 }
             }
+            Action::ToggleServer(i) => {
+                if let Some(s) = lsp::SERVERS.get(i) {
+                    self.toggle_server(s);
+                }
+            }
             Action::Jump(row) => self.jump(row),
             Action::Task(row) => self.toggle_task(row),
             Action::Dismiss => {
@@ -746,6 +807,13 @@ impl Workbench {
             }
             Action::Escape => self.prompt = None,
             a => self.tool_action(a)?,
+        }
+        if let Some(p) = &mut self.prompt
+            && p.local()
+        {
+            p.matches
+                .refresh(&mut self.docs[self.active], &p.query, self.regex, self.case);
+            self.query.clone_from(&p.query);
         }
         if before.0 == self.active && before.1 != self.doc().revision() {
             self.changed()

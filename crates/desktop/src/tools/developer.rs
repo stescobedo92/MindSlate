@@ -33,6 +33,10 @@ impl Workbench {
         Ok(())
     }
     pub fn request(&mut self, cmd: Cmd, name: &str) -> Result<()> {
+        if self.language.project_only {
+            self.panel = Panel::Code;
+            bail!("Open a source file to navigate symbols")
+        }
         if self
             .language
             .client
@@ -121,22 +125,19 @@ impl Workbench {
     }
     pub fn check_lsp(&mut self) -> Result<bool> {
         let mut changed = false;
-        if !self.language.checked {
-            self.language.checked = true;
-            let ext = self.doc().extension();
-            if self.session.languages.contains(&ext)
-                && let Some(path) = self.language_path()
-            {
-                let client = lsp::Client::start(&self.session.root, path, &ext)?;
-                self.language.client = Some(client);
-                self.status = "Starting language server…".into();
-                changed = true;
-            }
+        if !self.language.checked && !self.catalog.scanning() {
+            self.start_language()?;
+            changed = true;
         }
         let Some(client) = self.language.client.as_mut() else {
             return Ok(changed);
         };
+        let was_ready = client.ready;
         let events = client.poll()?;
+        changed |= was_ready != client.ready;
+        if self.language.project_only {
+            return Ok(changed);
+        }
         let doc = &self.docs[self.active];
         if client.ready
             && self.language.synced != Some(doc.revision())
@@ -221,7 +222,17 @@ impl Workbench {
             }
             Cmd::Rename => {
                 ensure!(!self.doc().dirty(), "Source changed");
-                self.show_batch(lsp::rename(&self.session.root, value)?);
+                let root = &self
+                    .language
+                    .client
+                    .as_ref()
+                    .context("Server stopped")?
+                    .root;
+                ensure!(
+                    self.explorer.is_some() && root == &self.session.root,
+                    "Open this file's project folder to rename across files"
+                );
+                self.show_batch(lsp::rename(root, value)?);
             }
             Cmd::Complete => {
                 let items = value

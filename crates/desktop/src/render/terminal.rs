@@ -102,26 +102,55 @@ impl Workbench {
             ico::MINIMIZE,
             Action::Run(Cmd::Shell),
         );
-        let rows = ((height - 42.) / 18.) as usize;
-        for (i, line) in term.screen().lines().enumerate().take(rows) {
-            let y = top + 40. + 18. * i as f32;
+        let rows = (((height - 42.) / 18.) as usize).min(term.rows() as usize);
+        let cell = 13. * self.fonts.terminal_advance;
+        let plain = term.screen();
+        let mut lines = plain.lines();
+        for i in 0..rows {
+            let y = top + 39. + 18. * i as f32;
+            let line = lines.next().unwrap_or_default();
             let link = slate_services::terminal::source_location(line).is_some();
             if link {
                 c.hit([0., y, w, 18.], Action::TerminalLine(line.into()));
             }
-            c.label(
-                [18., y, w - 36.],
-                line,
-                self.fonts.mono,
-                13.,
-                if link { p.blue } else { p.soft },
-            );
+            let runs = term.styled_row(i as u16, if link { p.blue } else { p.soft }, p.bg);
+            for run in &runs {
+                let x = 18. + run.column as f32 * cell;
+                let width = run.cells as f32 * cell;
+                if run.style.bg != p.bg {
+                    c.rect(
+                        x.floor(),
+                        y,
+                        (x + width).ceil() - x.floor(),
+                        18.,
+                        run.style.bg,
+                    );
+                }
+                if run.style.underline {
+                    c.rect(x, y + 16., width, 1., run.style.fg);
+                }
+            }
+            for run in runs {
+                let x = 18. + run.column as f32 * cell;
+                let text = if self.fonts.nerd {
+                    run.text
+                } else {
+                    run.text.chars().map(fallback_symbol).collect()
+                };
+                c.label(
+                    [x, y - 1., w - x - 8.],
+                    text,
+                    self.fonts.terminal,
+                    13.,
+                    run.style.fg,
+                );
+            }
         }
-        if self.term_focus && !term.ended {
+        if self.term_focus && !term.ended && term.cursor_visible() {
             let (row, col) = term.cursor();
             if (row as usize) < rows {
                 c.rect(
-                    18. + col as f32 * 13. * self.fonts.advance,
+                    18. + col as f32 * cell,
                     top + 41. + 18. * row as f32,
                     1.5,
                     16.,
@@ -129,5 +158,15 @@ impl Workbench {
                 );
             }
         }
+    }
+}
+
+fn fallback_symbol(c: char) -> char {
+    match c {
+        '\u{e0b0}'..='\u{e0b1}' | '\u{e0b4}'..='\u{e0b5}' => '▶',
+        '\u{e0b2}'..='\u{e0b3}' | '\u{e0b6}'..='\u{e0b7}' => '◀',
+        '\u{e0a0}' => '⑂',
+        '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10fffd}' => '•',
+        _ => c,
     }
 }

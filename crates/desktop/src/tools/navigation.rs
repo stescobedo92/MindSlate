@@ -18,13 +18,6 @@ fn word_at(line: &str, col: usize) -> String {
 }
 
 impl Workbench {
-    pub fn language_path(&self) -> Option<&std::path::Path> {
-        self.explorer.as_ref()?;
-        self.doc()
-            .path
-            .as_deref()
-            .filter(|path| path.starts_with(&self.session.root))
-    }
     pub fn local_navigation(&mut self, cmd: Cmd) -> Result<()> {
         let d = self.doc();
         let line = d.line(d.row());

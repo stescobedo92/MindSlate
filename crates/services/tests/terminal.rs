@@ -1,4 +1,36 @@
 use slate_services::terminal::Terminal;
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires PowerShell 7 with an Oh My Posh profile"]
+fn power_shell_profile_renders_nerd_glyphs_and_ansi_styles() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let shell = Terminal::powershell();
+    assert_eq!(shell.file_stem().unwrap(), "pwsh");
+    let mut t = Terminal::start(dir.path(), shell.to_str().unwrap(), &["-NoLogo"])?;
+    t.resize(20, 150)?;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(35) {
+        t.poll();
+        assert!(
+            !t.screen().contains("CONFIG NOT FOUND"),
+            "Invalid prompt theme"
+        );
+        let runs = (0..t.rows())
+            .flat_map(|row| t.styled_row(row, 0xaaaaaa, 0x101010))
+            .collect::<Vec<_>>();
+        if runs.iter().any(|r| r.style.bg != 0x101010)
+            && t.screen()
+                .chars()
+                .any(|c| ('\u{e000}'..='\u{f8ff}').contains(&c))
+        {
+            return Ok(());
+        }
+        assert!(!t.ended, "PowerShell exited early");
+        thread::sleep(Duration::from_millis(60));
+    }
+    anyhow::bail!("Expected powerline glyphs and color runs in the configured prompt")
+}
 use std::{
     thread,
     time::{Duration, Instant},

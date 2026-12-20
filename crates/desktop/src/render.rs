@@ -1,5 +1,6 @@
 //! Desktop chrome and editor viewport composed from native WarpUI elements.
 mod explorer;
+mod languages;
 mod panels;
 mod popup;
 mod terminal;
@@ -79,7 +80,30 @@ impl Colors {
 }
 use crate::{icons as ico, panes::Divider};
 fn file_icon(ext: &str, p: Colors) -> (&'static str, u32) {
+    if let Some(s) = slate_services::lsp::for_extension(ext) {
+        match s.id {
+            "csharp" => {
+                return (
+                    ico::CSHARP,
+                    if p.bg == 0xffffff { 0x7736b6 } else { 0xc198ff },
+                );
+            }
+            "python" => return (ico::PYTHON, p.blue),
+            "javascript" => return (ico::JAVASCRIPT, p.orange),
+            "typescript" => return (ico::TYPESCRIPT, p.blue),
+            "json" => return (ico::JSON, p.orange),
+            "php" | "cpp" | "c" => return (ico::CODE, p.blue),
+            _ => {}
+        }
+    }
     match ext.to_ascii_lowercase().as_str() {
+        "sln" | "slnx" => (
+            ico::SOLUTION,
+            if p.bg == 0xffffff { 0x7736b6 } else { 0xc198ff },
+        ),
+        "csproj" | "vbproj" | "fsproj" | "vcxproj" | "props" | "targets" | "gradle" | "mod"
+        | "lock" => (ico::PROJECT, p.accent),
+        "gitignore" | "gitattributes" | "gitmodules" => (ico::BRANCH, p.orange),
         "rs" => (ico::RUST, p.orange),
         "go" => (ico::GO, p.blue),
         "json" | "jsonl" => (ico::JSON, p.orange),
@@ -88,8 +112,8 @@ fn file_icon(ext: &str, p: Colors) -> (&'static str, u32) {
         "toml" | "yaml" | "yml" | "ini" => (ico::CONFIG, p.red),
         "sql" => (ico::DATABASE, p.orange),
         "xml" | "html" | "css" | "svg" => (ico::CODE, p.red),
-        "py" | "ts" | "tsx" | "java" | "php" | "c" | "cpp" | "h" => (ico::CODE, p.blue),
-        "js" | "jsx" | "mjs" => (ico::CODE, p.orange),
+        "java" | "kt" | "swift" | "dart" | "fs" | "vb" => (ico::CODE, p.blue),
+        "vue" | "svelte" | "razor" | "cshtml" => (ico::CODE, p.accent),
         "sh" | "ps1" | "bat" => (ico::TERMINAL, p.accent),
         _ => (ico::FILE, p.soft),
     }
@@ -426,11 +450,7 @@ impl Workbench {
         c.rect(0., y, w, 28., p.bar);
         c.rect(0., y, w, 1., p.edge);
         let d = self.doc();
-        let server = if self.language.client.is_some() {
-            format!("LSP · {}", self.language.errors.len())
-        } else {
-            "LSP off".into()
-        };
+        let server = self.lsp_label();
         let encoding = match d.encoding() {
             slate_editor::Encoding::Utf8 => "UTF-8",
             slate_editor::Encoding::Utf8Bom => "UTF-8 BOM",
@@ -439,7 +459,12 @@ impl Workbench {
         };
         let mut x = w;
         for (label, width, cmd) in [
-            (d.extension().to_uppercase(), 62., Cmd::Settings),
+            (
+                slate_services::lsp::for_extension(&d.extension())
+                    .map_or_else(|| d.extension().to_uppercase(), |s| s.name.into()),
+                91.,
+                Cmd::ServerSetup,
+            ),
             (encoding.into(), 92., Cmd::Encoding),
             (if d.crlf() { "CRLF" } else { "LF" }.into(), 57., Cmd::Eol),
             (
@@ -447,7 +472,7 @@ impl Workbench {
                 132.,
                 Cmd::Goto,
             ),
-            (server, 82., Cmd::Diagnostics),
+            (server, 159., Cmd::ServerSetup),
         ] {
             x -= width;
             c.label([x, y + 6., width - 4.], label, self.fonts.ui, 12., p.soft);
@@ -468,7 +493,11 @@ impl Workbench {
         let px = self.session.font_size as f32;
         let syntax = self
             .syntax
-            .find_syntax_by_extension(&d.extension())
+            .find_syntax_by_extension(match d.extension().as_str() {
+                "csproj" | "fsproj" | "vbproj" | "props" | "targets" => "xml",
+                "csx" => "cs",
+                ext => ext,
+            })
             .unwrap_or_else(|| self.syntax.find_syntax_plain_text());
         let theme = &self.themes.themes[if self.session.light {
             "InspiredGitHub"
@@ -495,6 +524,24 @@ impl Workbench {
 
             let tx = x + 66.;
             let screen = |n: usize| tx + width(n) * m.cell;
+            if let Some(prompt) = &self.prompt
+                && prompt.local()
+            {
+                let first = start + d.left;
+                let last = first + line.chars().count();
+                for hit in prompt.matches.visible(first, last) {
+                    let left = screen(hit.start.saturating_sub(start)).max(tx);
+                    let right = screen(hit.end.saturating_sub(start)).min(end);
+                    c.rect(
+                        left,
+                        y,
+                        (right - left).max(2.),
+                        m.step,
+                        if *hit == selected { p.accent } else { p.tint },
+                    );
+                    c.rect(left, y + m.step - 2., (right - left).max(2.), 2., p.orange);
+                }
+            }
             if !selected.is_empty()
                 && selected.end > start
                 && selected.start < start.saturating_add(d.left).saturating_add(m.cols)

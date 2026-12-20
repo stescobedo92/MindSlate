@@ -39,6 +39,7 @@ pub enum Action {
     Regex,
     Case,
     SavePattern,
+    Search(slate_editor::SearchAction),
     Field(bool),
     SelectRow(usize),
     Cell(usize, usize),
@@ -48,6 +49,7 @@ pub enum Action {
     Exclude,
     Apply,
     File(isize),
+    ToggleServer(usize),
     TerminalFocus,
     TerminalTab(usize),
     Stop(usize),
@@ -63,6 +65,9 @@ pub fn rgb(c: u32) -> ColorU {
 pub struct Fonts {
     pub ui: FamilyId,
     pub mono: FamilyId,
+    pub terminal: FamilyId,
+    pub terminal_advance: f32,
+    pub nerd: bool,
     pub bold: FamilyId,
     pub advance: f32,
 }
