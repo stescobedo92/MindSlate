@@ -1,0 +1,91 @@
+name: Desktop
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: "5"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  desktop:
+    name: ${{ matrix.os }} / ${{ matrix.cpu }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: Windows, cpu: x64, runner: windows-2025, host: x86_64-pc-windows-msvc }
+          - { os: Windows, cpu: arm64, runner: windows-11-arm, host: aarch64-pc-windows-msvc }
+          - { os: Linux, cpu: x64, runner: ubuntu-24.04, host: x86_64-unknown-linux-gnu }
+          - { os: Linux, cpu: arm64, runner: ubuntu-24.04-arm, host: aarch64-unknown-linux-gnu }
+          - { os: macOS, cpu: intel, runner: macos-15-intel, host: x86_64-apple-darwin }
+          - { os: macOS, cpu: arm64, runner: macos-15, host: aarch64-apple-darwin }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 65
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install native Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libfreetype-dev libx11-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libasound2-dev libssl-dev libdbus-1-dev libgtk-3-dev libclang-dev
+      - name: Check the native Rust host
+        env:
+          EXPECTED: ${{ matrix.host }}
+        run: |
+          rustup set default-host "$EXPECTED"
+          rustc -vV
+          rustc -vV | grep -F "host: $EXPECTED"
+          cargo fmt --all -- --check
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          key: ${{ matrix.host }}
+      - name: Run unit and integration tests
+        run: cargo test --workspace --locked --release
+      - name: Build and smoke test
+        run: |
+          cargo build --release --locked -p mindslate
+          ./target/release/mindslate --version
+      - name: Package and verify
+        env:
+          PLATFORM: ${{ matrix.os }}
+          CPU: ${{ matrix.cpu }}
+        run: bash packaging/package.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mindslate-${{ matrix.os }}-${{ matrix.cpu }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish tagged desktop packages
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    needs: desktop
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: mindslate-*
+          merge-multiple: true
+          path: dist
+      - name: Publish six verified archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(find dist -type f | wc -l)" -eq 6
+          sha256sum dist/* > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes dist/* SHA256SUMS
