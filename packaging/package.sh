@@ -25,9 +25,13 @@ case "$PLATFORM" in
     cp target/release/mindslate "$app/MacOS/"
     cp packaging/Info.plist "$app/"
     cp "$icon" "$app/Resources/"
-    icons=(target/release/build/mindslate-*/out/MindSlate.iconset)
-    test -d "${icons[0]}"
-    iconutil -c icns "${icons[0]}" -o "$app/Resources/MindSlate.icns"
+    # Cargo's OUT_DIR includes a profile-dependent fingerprint and package layout.
+    iconset=$(find target/release/build -type d -name MindSlate.iconset -print | sed -n '1p')
+    if [[ ! -d "$iconset" ]]; then
+      echo "Missing MindSlate.iconset in the release build output" >&2
+      exit 1
+    fi
+    iconutil -c icns "$iconset" -o "$app/Resources/MindSlate.icns"
     test -s "$app/Resources/MindSlate.icns"
     plutil -lint "$app/Info.plist"
     codesign --force --sign - MindSlate.app
