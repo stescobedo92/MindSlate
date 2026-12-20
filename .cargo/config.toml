@@ -1,0 +1,3 @@
+[env]
+# WarpUI's shader build requires an explicit Metal bytecode deployment target.
+MACOSX_DEPLOYMENT_TARGET = "12.0"

@@ -19,6 +19,7 @@ pub struct Terminal {
     parser: vt100::Parser,
     pub root: PathBuf,
     pub ended: bool,
+    query_bytes: usize,
 }
 
 impl Terminal {
@@ -55,6 +56,7 @@ impl Terminal {
             parser: vt100::Parser::new(10, 110, 1500),
             root: root.to_owned(),
             ended: false,
+            query_bytes: 0,
         })
     }
     pub fn run(path: &Path) -> Result<Self> {
@@ -82,7 +84,28 @@ impl Terminal {
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
         for chunk in self.rx.try_iter().take(32) {
-            self.parser.process(&chunk);
+            // ConPTY requests a cursor report before starting its child. The
+            // sequence can straddle reads. Feed the stream through the parser
+            // up to each request so the response uses the actual cursor.
+            const QUERY: &[u8] = b"\x1b[6n";
+            let mut start = 0;
+            for (i, &byte) in chunk.iter().enumerate() {
+                if byte == QUERY[self.query_bytes] {
+                    self.query_bytes += 1;
+                } else {
+                    self.query_bytes = usize::from(byte == QUERY[0]);
+                }
+                if self.query_bytes == QUERY.len() {
+                    self.query_bytes = 0;
+                    self.parser.process(&chunk[start..=i]);
+                    start = i + 1;
+                    let (row, col) = self.parser.screen().cursor_position();
+                    // ConPTY requires the entire report in one write.
+                    let reply = format!("\x1b[{};{}R", row + 1, col + 1);
+                    let _ = self.input.write_all(reply.as_bytes());
+                }
+            }
+            self.parser.process(&chunk[start..]);
             changed = true;
         }
         if !self.ended && self.child.try_wait().ok().flatten().is_some() {
