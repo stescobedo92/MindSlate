@@ -283,6 +283,27 @@ impl Workbench {
             self.divider(c, p, [0., bottom, w, 1.], Divider::Terminal);
         }
         self.footer(c, p);
+        if let Some(([x, y, width, height], label)) = c.tooltip
+            && self.prompt.is_none()
+        {
+            let size = (label.width() as f32 * 7.3 + 18.).min(w - 8.);
+            let left = (x + (width - size) * 0.5).min(w - size - 4.).max(4.);
+            let top = if y + height + 37. < h {
+                y + height + 4.
+            } else {
+                y - 32.
+            };
+            c.next();
+            c.rounded([left - 1., top - 1., size + 2., 29.], p.quiet, 5.);
+            c.rounded([left, top, size, 27.], p.bg, 4.);
+            c.label(
+                [left + 9., top + 5., size - 13.],
+                label,
+                self.fonts.ui,
+                12.,
+                p.fg,
+            );
+        }
         if let Some((message, _)) = &self.notice
             && self.prompt.is_none()
         {

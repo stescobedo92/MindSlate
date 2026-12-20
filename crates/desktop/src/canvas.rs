@@ -84,6 +84,7 @@ pub struct Canvas {
     targets: Vec<(RectF, Action)>,
     layer: usize,
     pub hover: Option<usize>,
+    pub tooltip: Option<([f32; 4], &'static str)>,
 }
 impl Canvas {
     pub fn icon(&mut self, x: f32, y: f32, side: f32, path: &'static str, color: u32) {

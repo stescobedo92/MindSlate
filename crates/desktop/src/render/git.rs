@@ -1,4 +1,4 @@
-//! Source Control is available from the status bar even on an untitled tab.
+//! Source Control uses SVG tools with one hit target and tooltip per action.
 use super::*;
 use crate::source_control::{Control, Page};
 use slate_services::git::{Operation as Op, Repository};
@@ -10,22 +10,19 @@ fn select(page: Page) -> Action {
     Action::Git(Control::Select(page))
 }
 
+mod toolbar;
+use toolbar::{Tool, toolbar};
+
 impl Workbench {
     pub(super) fn git_footer(&self, c: &mut Canvas, p: Colors, x: &mut f32, y: f32) {
         let Some(repo) = &self.source.repository else {
-            let width = (*x - 8.).clamp(0., 119.);
+            let width = (*x - 8.).clamp(0., 37.);
             *x -= width;
-            if width >= 55. {
-                self.control(
+            if width >= 28. {
+                Tool::command(ico::BRANCH, Cmd::GitOpen).paint(
                     c,
+                    p,
                     [*x, y, width - 3., 27.],
-                    if width < 110. {
-                        "Git"
-                    } else {
-                        "Git   ·   Open"
-                    },
-                    Some(ico::BRANCH),
-                    Action::Run(Cmd::GitOpen),
                     matches!(self.panel, Panel::Git),
                 );
             }
@@ -91,145 +88,192 @@ impl Workbench {
         bottom: f32,
     ) {
         let state = &self.source;
-        self.icon_button(
-            c,
-            [x + w - 72., TOP + 5., 30., 27.],
-            ico::REFRESH,
-            select(state.page),
-        );
+        let right = x + w - 9.;
+        Tool {
+            icon: ico::REFRESH,
+            tip: "Refresh Source Control",
+            action: select(state.page),
+        }
+        .paint(c, p, [x + w - 72., TOP + 5., 30., 27.], false);
+
         let Some(repo) = state.repository.as_ref() else {
             c.label(
                 [x + 15., y, w - 28.],
                 if state.busy {
                     "Working…"
                 } else {
-                    "Open or create a Git repository"
+                    "No repository open"
                 },
                 self.fonts.bold,
                 14.,
                 p.fg,
             );
-            for (i, cmd) in [Cmd::GitClone, Cmd::GitInit, Cmd::Folder]
-                .into_iter()
-                .enumerate()
-            {
-                self.button(
-                    c,
-                    [x + 12., y + 35. + i as f32 * 36., w - 24., 30.],
-                    cmd.info().1,
-                    Action::Run(cmd),
-                    i == 0,
-                );
-            }
-            if let Some(e) = &state.error {
-                c.label([x + 15., y + 150., w - 28.], e, self.fonts.ui, 12., p.red);
+            toolbar(
+                c,
+                p,
+                x + 108.,
+                y + 30.,
+                [
+                    Tool::command(ico::CLONE, Cmd::GitClone),
+                    Tool::command(ico::NEW_BRANCH, Cmd::GitInit),
+                    Tool::command(ico::OPEN, Cmd::Folder),
+                ],
+            );
+            if let Some(error) = &state.error {
+                for (i, line) in error.lines().enumerate() {
+                    let top = y + 66. + i as f32 * 21.;
+                    if top + 20. > bottom {
+                        break;
+                    }
+                    c.label([x + 15., top, w - 28.], line, self.fonts.ui, 12., p.red);
+                }
             }
             return;
         };
         let s = &repo.status;
-        c.icon(x + 15., y + 3., 17., ico::BRANCH, p.accent);
+        let narrow = w < 302.;
+        let actions = if repo.remotes.is_empty() {
+            [
+                (ico::REMOTE, Cmd::GitOrigin),
+                (ico::NEW_BRANCH, Cmd::GitCreate),
+                (ico::STASH_ADD, Cmd::GitStash),
+            ]
+        } else {
+            [
+                (ico::FETCH, Cmd::GitFetch),
+                (ico::PULL, Cmd::GitPull),
+                (ico::PUSH, Cmd::GitPush),
+            ]
+        };
+        let tools_y = if narrow { y + 48. } else { y - 3. };
+        let left = toolbar(
+            c,
+            p,
+            right,
+            tools_y,
+            actions.map(|(icon, cmd)| Tool::command(icon, cmd)),
+        );
+        c.rect(left - 6., tools_y + 5., 1., 16., p.edge);
+        Tool::command(ico::CLONE, Cmd::GitClone).paint(
+            c,
+            p,
+            [left - 42., tools_y, 30., 26.],
+            false,
+        );
+        c.icon(x + 15., y + 2., 18., ico::BRANCH, p.accent);
         c.label(
-            [x + 39., y, w - 135.],
+            [x + 41., y, if narrow { w - 52. } else { w - 195. }],
             &s.branch,
             self.fonts.bold,
             15.,
             p.fg,
         );
-        self.button(
-            c,
-            [x + w - 96., y - 2., 85., 26.],
-            "Clone",
-            Action::Run(Cmd::GitClone),
-            false,
-        );
-        let tracking = if s.upstream.is_empty() {
-            format!("{} changes   ·   No upstream", s.changes.len())
+        if s.upstream.is_empty() {
+            c.label(
+                [x + 16., y + 25., w - 30.],
+                "No upstream",
+                self.fonts.ui,
+                12.,
+                p.quiet,
+            );
         } else {
-            format!(
-                "{}   ·   {} incoming    {} outgoing",
-                s.upstream, s.behind, s.ahead
-            )
+            c.label(
+                [x + 16., y + 25., w - 113.],
+                &s.upstream,
+                self.fonts.ui,
+                12.,
+                p.soft,
+            );
+            for (dx, icon, count) in [(87., ico::PULL, s.behind), (42., ico::PUSH, s.ahead)] {
+                c.icon(right - dx, y + 26., 14., icon, p.quiet);
+                c.label(
+                    [right - dx + 18., y + 25., 26.],
+                    count.to_string(),
+                    self.fonts.ui,
+                    12.,
+                    p.soft,
+                );
+            }
+        }
+
+        let mut top = y + if narrow { 82. } else { 51. };
+        let tabs = [
+            (Page::Changes, ico::CHANGES, "Changes"),
+            (Page::Branches, ico::FORK, "Branches"),
+            (Page::History, ico::HISTORY, "History"),
+            (Page::Stashes, ico::STASH, "Stashes"),
+        ];
+        let col = (w - 20.) / 4.;
+        let mut title = "Details";
+        c.rect(x + 10., top + 34., w - 20., 1., p.edge);
+        for (i, (page, icon, tip)) in tabs.into_iter().enumerate() {
+            let active = page == state.page;
+            let left = x + 10. + i as f32 * col;
+            Tool {
+                icon,
+                tip,
+                action: select(page),
+            }
+            .paint(c, p, [left, top, col - 2., 30.], active);
+            if active {
+                title = tip;
+                c.rect(left, top + 33., col - 2., 2., p.accent);
+            }
+        }
+        top += 43.;
+        let mut controls = match state.page {
+            Page::Changes => vec![
+                Tool::command(ico::STAGE_ALL, Cmd::GitStage),
+                Tool::command(ico::UNSTAGE_ALL, Cmd::GitUnstage),
+                Tool::command(ico::COMMIT, Cmd::GitCommit),
+            ],
+            Page::Branches => vec![
+                Tool::command(ico::NEW_BRANCH, Cmd::GitCreate),
+                Tool::command(ico::PENCIL, Cmd::GitRename),
+            ],
+            Page::Stashes => vec![Tool::command(ico::STASH_ADD, Cmd::GitStash)],
+            _ => Vec::new(),
+        };
+        if repo.merging {
+            controls.push(Tool::command(ico::ABORT, Cmd::GitAbort));
+        }
+        let left = toolbar(c, p, right, top, controls);
+        let heading = if state.page == Page::Detail || left - x < 110. {
+            title.to_owned()
+        } else {
+            format!("{title}   ·   {}", state.len())
         };
         c.label(
-            [x + 16., y + 26., w - 30.],
-            tracking,
-            self.fonts.ui,
-            12.,
-            p.soft,
+            [x + 15., top + 3., left - x - 16.],
+            heading,
+            self.fonts.bold,
+            13.,
+            p.fg,
         );
-        let mut top = y + 52.;
-        let actions = if repo.remotes.is_empty() {
-            [
-                ("Add origin", Cmd::GitOrigin),
-                ("New branch", Cmd::GitCreate),
-                ("Stash", Cmd::GitStash),
-            ]
-        } else {
-            [
-                ("Fetch", Cmd::GitFetch),
-                ("Pull", Cmd::GitPull),
-                ("Push", Cmd::GitPush),
-            ]
-        };
-        for (i, (name, cmd)) in actions.into_iter().enumerate() {
-            let col = (w - 22.) / 3.;
-            self.button(
-                c,
-                [x + 11. + i as f32 * col, top, col - 2., 27.],
-                name,
-                Action::Run(cmd),
-                false,
-            );
-        }
-        top += 34.;
-        let tabs = [
-            ("Changes", Page::Changes),
-            ("Branches", Page::Branches),
-            ("History", Page::History),
-            ("Stashes", Page::Stashes),
-        ];
-        let narrow = w < 335.;
-        let cols = if narrow { 2 } else { 4 };
-        for (i, (name, page)) in tabs.into_iter().enumerate() {
-            let col = (w - 20.) / cols as f32;
-            self.button(
-                c,
-                [
-                    x + 10. + (i % cols) as f32 * col,
-                    top + (i / cols) as f32 * 30.,
-                    col - 1.,
-                    28.,
-                ],
-                name,
-                select(page),
-                page == state.page,
-            );
-        }
-        top += if narrow { 66. } else { 36. };
-        if repo.merging {
-            self.button(
-                c,
-                [x + 12., top, w - 24., 28.],
-                "Abort merge",
-                Action::Run(Cmd::GitAbort),
-                true,
-            );
-            top += 33.;
-        }
+        top += 33.;
+        let conflict = s.changes.iter().any(|f| f.conflict);
         let message = if state.busy {
             "Working…"
-        } else if s.changes.iter().any(|f| f.conflict) {
-            "Conflict · Open each file, resolve, save and stage"
+        } else if conflict {
+            "Conflict · Resolve, save and stage each file"
+        } else if state.page == Page::Detail {
+            ""
         } else {
             state.error.as_deref().unwrap_or(&state.message)
         };
-        if !message.is_empty() {
+        if !message.is_empty() && top + 23. < bottom {
+            let text = message.lines().next().unwrap_or_default();
+            let text = if narrow {
+                text.split_once(" · ").map_or(text, |(short, _)| short)
+            } else {
+                text
+            };
             c.label(
-                [x + 16., top + 1., w - 32.],
-                message.lines().next().unwrap_or_default(),
+                [x + 15., top, w - 26.],
+                text,
                 self.fonts.ui,
                 12.,
-                if state.error.is_some() {
+                if conflict || state.error.is_some() {
                     p.orange
                 } else {
                     p.accent
@@ -237,35 +281,7 @@ impl Workbench {
             );
             top += 24.;
         }
-        let controls: &[(&str, Cmd)] = match state.page {
-            Page::Changes => &[
-                ("Stage all", Cmd::GitStage),
-                ("Unstage all", Cmd::GitUnstage),
-                ("Commit", Cmd::GitCommit),
-            ],
-            Page::Branches => &[
-                ("New branch", Cmd::GitCreate),
-                ("Rename current", Cmd::GitRename),
-            ],
-            Page::Stashes => &[("Stash changes", Cmd::GitStash)],
-            _ => &[],
-        };
-        for (i, (label, cmd)) in controls.iter().enumerate() {
-            let col = (w - 22.) / controls.len() as f32;
-            self.button(
-                c,
-                [x + 11. + i as f32 * col, top, col - 2., 28.],
-                label,
-                Action::Run(*cmd),
-                *cmd == Cmd::GitCommit,
-            );
-        }
-        if !controls.is_empty() {
-            top += 35.;
-        }
-        c.rect(x + 12., top, w - 24., 1., p.edge);
-        top += 8.;
-        if state.len() == 0 {
+        if state.len() == 0 && top + 24. <= bottom {
             let label = match state.page {
                 Page::Changes => "Working tree clean",
                 Page::Branches => "No branches yet",
@@ -273,42 +289,34 @@ impl Workbench {
                 Page::History => "No commits yet",
                 Page::Detail => "No changes",
             };
-            c.label([x + 16., top, w - 30.], label, self.fonts.ui, 13., p.quiet);
+            c.label([x + 15., top, w - 30.], label, self.fonts.ui, 13., p.quiet);
         }
         self.git_rows(c, p, repo, [x, w, top, bottom])
     }
 
     fn git_rows(&self, c: &mut Canvas, p: Colors, repo: &Repository, bounds: [f32; 4]) {
         let [x, w, mut y, bottom] = bounds;
+        let right = x + w - 9.;
         let page = self.source.page;
         for i in self.panel_top..self.source.len() {
+            let compact = w < 285.;
             let h = match page {
                 Page::Detail => 22.,
-                Page::History => 82.,
-                _ => 61.,
+                Page::History => 59.,
+                _ if compact => 61.,
+                _ => 36.,
             };
             if y + h > bottom {
                 break;
             }
-            let b = [x + 9., y, w - 18., h - 3.];
-            let label = |c: &mut Canvas, text: &str, action: Action, fg| {
-                if c.hit(b, action) {
-                    c.rounded(b, p.edge, 4.);
-                }
-                c.label([x + 17., y + 2., w - 34.], text, self.fonts.ui, 13., fg);
-            };
-            let commands = |c: &mut Canvas, options: Vec<(&str, Op)>| {
-                let width = ((w - 22.) / options.len().max(1) as f32).min(124.);
-                for (j, (name, op)) in options.into_iter().enumerate() {
-                    self.button(
-                        c,
-                        [x + 10. + j as f32 * width, y + h - 31., width - 1., 25.],
-                        name,
-                        execute(op),
-                        false,
-                    );
+            let top = y + if compact && h > 36. { 29. } else { 4. };
+            let row_target = |c: &mut Canvas, action| {
+                let area = [x + 8., y, w - 16., h - 2.];
+                if c.hit(area, action) {
+                    c.rounded(area, p.edge, 4.);
                 }
             };
+            let name_width = |left: f32| if compact { w - 54. } else { left - x - 48. };
             match page {
                 Page::Changes => {
                     let change = &repo.status.changes[i];
@@ -325,91 +333,161 @@ impl Workbench {
                     } else {
                         Action::Git(Control::Open(name.clone()))
                     };
-                    label(c, &format!("{}   {}", change.xy, name), action, fg);
-                    let mut options = vec![];
+                    row_target(c, action);
+                    let mut tools = Vec::new();
+                    if change.xy != "??" {
+                        tools.push(Tool::operation(
+                            ico::DIFF,
+                            "Show diff",
+                            Op::Patch(name.clone(), !change.unstaged()),
+                        ));
+                    }
                     if change.unstaged() {
-                        options.push(("Stage", Op::Stage(Some(name.clone()))));
+                        tools.push(Tool::operation(
+                            ico::PLUS,
+                            "Stage file",
+                            Op::Stage(Some(name.clone())),
+                        ));
                     }
                     if change.staged() {
-                        options.push(("Unstage", Op::Unstage(Some(name.clone()))));
+                        tools.push(Tool::operation(
+                            ico::MINIMIZE,
+                            "Unstage file",
+                            Op::Unstage(Some(name.clone())),
+                        ));
                     }
-                    if change.xy != "??" {
-                        options.push(("Diff", Op::Patch(name.clone(), !change.unstaged())));
-                    }
-                    commands(c, options)
+                    let left = toolbar(c, p, right, top, tools);
+                    let (icon, tint) = path_icon(std::path::Path::new(name), p);
+                    c.icon(x + 15., y + 9., 16., icon, tint);
+                    let badge = if compact { right - 24. } else { left - 27. };
+                    c.label(
+                        [x + 39., y + 7., badge - x - 43.],
+                        name,
+                        self.fonts.ui,
+                        13.,
+                        p.fg,
+                    );
+                    c.label(
+                        [badge, y + 8., 24.],
+                        change.xy.replace('.', ""),
+                        self.fonts.mono,
+                        12.,
+                        fg,
+                    );
                 }
                 Page::Branches => {
                     let branch = &repo.branches[i];
                     let current = !branch.remote && branch.name == repo.status.branch;
-                    let prefix = if current {
-                        "Current"
-                    } else if branch.remote {
-                        "Remote"
+                    let tools = if current {
+                        vec![Tool::command(ico::PENCIL, Cmd::GitRename)]
                     } else {
-                        "Local"
-                    };
-                    c.label(
-                        [x + 17., y + 1., w - 32.],
-                        format!("{prefix}  ·  {}", branch.name),
-                        self.fonts.ui,
-                        13.,
-                        if current { p.accent } else { p.fg },
-                    );
-                    if !current {
-                        let mut options = vec![
-                            (
-                                if branch.remote { "Track" } else { "Switch" },
+                        let mut tools = vec![
+                            Tool::operation(
+                                ico::SWITCH,
+                                if branch.remote {
+                                    "Track branch"
+                                } else {
+                                    "Switch branch"
+                                },
                                 Op::Switch(branch.clone()),
                             ),
-                            ("Merge", Op::Merge(branch.name.clone())),
+                            Tool::operation(
+                                ico::MERGE,
+                                "Merge into current branch",
+                                Op::Merge(branch.name.clone()),
+                            ),
                         ];
                         if !branch.remote {
-                            options.push(("Delete", Op::Delete(branch.name.clone())))
+                            tools.push(Tool::operation(
+                                ico::TRASH,
+                                "Delete merged branch",
+                                Op::Delete(branch.name.clone()),
+                            ));
                         }
-                        commands(c, options)
+                        tools
+                    };
+                    let left = toolbar(c, p, right, top, tools);
+                    let (icon, fg) = if current {
+                        (ico::CHECK, p.accent)
+                    } else if branch.remote {
+                        (ico::FETCH, p.blue)
                     } else {
-                        self.button(
-                            c,
-                            [x + 10., y + 28., 148., 26.],
-                            "Rename branch",
-                            Action::Run(Cmd::GitRename),
-                            false,
-                        );
-                    }
+                        (ico::BRANCH, p.soft)
+                    };
+                    c.icon(x + 15., y + 9., 16., icon, fg);
+                    c.label(
+                        [x + 39., y + 7., name_width(left)],
+                        &branch.name,
+                        self.fonts.ui,
+                        13.,
+                        fg,
+                    );
                 }
                 Page::History => {
                     let rev = &repo.history[i];
-                    label(c, &rev.subject, execute(Op::Show(rev.id.clone())), p.fg);
+                    row_target(c, execute(Op::Show(rev.id.clone())));
+                    let left = toolbar(
+                        c,
+                        p,
+                        right,
+                        top,
+                        [
+                            Tool::operation(ico::EYE, "Show commit", Op::Show(rev.id.clone())),
+                            Tool::operation(
+                                ico::CHERRY_PICK,
+                                "Cherry-pick commit",
+                                Op::CherryPick(rev.id.clone()),
+                            ),
+                            Tool::operation(ico::UNDO, "Revert commit", Op::Revert(rev.id.clone())),
+                        ],
+                    );
+                    c.icon(x + 15., y + 8., 17., ico::COMMIT, p.accent);
                     c.label(
-                        [x + 17., y + 23., w - 32.],
+                        [x + 39., y + 7., name_width(left)],
+                        &rev.subject,
+                        self.fonts.ui,
+                        13.,
+                        p.fg,
+                    );
+                    c.label(
+                        [
+                            x + 39.,
+                            y + 31.,
+                            if compact { left - x - 41. } else { w - 51. },
+                        ],
                         format!("{}   {}", &rev.id[..7], rev.detail),
                         self.fonts.mono,
                         11.,
-                        p.soft,
+                        p.quiet,
                     );
-                    commands(
-                        c,
-                        vec![
-                            ("Show", Op::Show(rev.id.clone())),
-                            ("Cherry-pick", Op::CherryPick(rev.id.clone())),
-                            ("Revert", Op::Revert(rev.id.clone())),
-                        ],
-                    )
                 }
                 Page::Stashes => {
-                    label(c, &repo.stashes[i], execute(Op::StashPatch(i)), p.fg);
-                    commands(
+                    row_target(c, execute(Op::StashPatch(i)));
+                    let left = toolbar(
                         c,
-                        vec![
-                            ("Show", Op::StashPatch(i)),
-                            ("Apply", Op::ApplyStash(i)),
-                            ("Drop", Op::DropStash(i)),
+                        p,
+                        right,
+                        top,
+                        [
+                            Tool::operation(ico::EYE, "Show stash", Op::StashPatch(i)),
+                            Tool::operation(ico::CHECK, "Apply stash", Op::ApplyStash(i)),
+                            Tool::operation(ico::TRASH, "Drop stash", Op::DropStash(i)),
                         ],
+                    );
+                    c.icon(x + 15., y + 9., 16., ico::STASH, p.blue);
+                    c.label(
+                        [x + 39., y + 7., name_width(left)],
+                        &repo.stashes[i],
+                        self.fonts.ui,
+                        13.,
+                        p.fg,
                     );
                 }
                 Page::Detail => {
                     let line = &self.source.detail[i];
-                    let color = if line.starts_with('+') {
+                    let color = if self.source.error.is_some() {
+                        p.orange
+                    } else if line.starts_with('+') {
                         p.accent
                     } else if line.starts_with('-') {
                         p.red
