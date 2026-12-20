@@ -19,9 +19,24 @@ impl Workbench {
             }
         };
         match p.mode {
-            Mode::Menu(_) | Mode::Command(Palette) => {
+            Mode::Menu(_) | Mode::Context | Mode::Command(Palette) => {
                 for (i, cmd) in Cmd::ALL.iter().enumerate() {
                     let (group, name, key) = cmd.info();
+                    if p.mode == Mode::Context
+                        && !matches!(
+                            cmd,
+                            Copy | Cut
+                                | Paste
+                                | All
+                                | PrettyJson
+                                | Minify
+                                | Validate
+                                | Tree
+                                | Extract
+                        )
+                    {
+                        continue;
+                    }
                     if let Mode::Menu(g) = p.mode
                         && g != group
                     {
@@ -29,7 +44,15 @@ impl Workbench {
                     }
                     add(
                         i,
-                        name.into(),
+                        if *cmd == Lsp {
+                            if self.session.languages.contains(&self.doc().extension()) {
+                                "Disable language server".into()
+                            } else {
+                                "Enable language server".into()
+                            }
+                        } else {
+                            name.into()
+                        },
                         if key.is_empty() {
                             group.into()
                         } else {
@@ -71,6 +94,17 @@ impl Workbench {
                 }
             }
             _ => {}
+        }
+        if p.mode == Mode::Context {
+            let order = [
+                PrettyJson, Minify, Validate, Tree, Extract, Cut, Copy, Paste, All,
+            ];
+            for (score, c) in &mut choices {
+                *score = order
+                    .iter()
+                    .position(|cmd| *cmd == Cmd::ALL[c.index])
+                    .unwrap_or(order.len());
+            }
         }
         choices.sort_by_key(|c| c.0);
         choices.into_iter().map(|(_, c)| c).collect()
@@ -120,6 +154,7 @@ impl Workbench {
             && matches!(
                 p.mode,
                 Mode::Menu(_)
+                    | Mode::Context
                     | Mode::Encoding
                     | Mode::Command(Palette | Files | Symbols | Patterns)
             )
@@ -128,7 +163,11 @@ impl Workbench {
             anyhow::bail!("No results")
         }
         match p.mode {
-            Mode::Menu(_) | Mode::Command(Palette) => {
+            Mode::TabName => {
+                self.doc_mut().rename_tab(&p.query)?;
+                self.status = format!("Tab renamed · {}", self.doc().title());
+            }
+            Mode::Menu(_) | Mode::Context | Mode::Command(Palette) => {
                 self.command(*Cmd::ALL.get(index).context("Command changed")?)?
             }
             Mode::Command(Files) => self.open(
@@ -184,7 +223,11 @@ impl Workbench {
                         self.doc_mut().replace(&replacement);
                     }
                     Project | Batch => {
-                        ensure!(self.scan.is_none(), "Waiting for the project index");
+                        ensure!(self.explorer.is_some(), "Open a project folder first");
+                        ensure!(
+                            !self.scan.as_ref().is_some_and(|s| !s.names_ready),
+                            "Waiting for file names"
+                        );
                         let index = self.index.clone();
                         let regex = self.regex;
                         let (tx, rx) = mpsc::channel();
@@ -249,6 +292,7 @@ impl Workbench {
             Action::Cell(r, c) => {
                 if let Panel::Table(rows) = &self.panel {
                     let mut p = Prompt::new(Mode::Cell(r, c));
+                    p.select_all = true;
                     p.query = rows
                         .get(r)
                         .and_then(|row| row.get(c))
@@ -277,22 +321,27 @@ impl Workbench {
             Action::TerminalFocus => self.term_focus = true,
             Action::TerminalLine(line) => {
                 self.term_focus = true;
-                if let Some(t) = &self.term
+                if let Some(t) = self.terminals.current()
                     && let Some((path, row)) = slate_services::terminal::source_location(&line)
                 {
                     let target = t.root.join(path).canonicalize()?;
                     ensure!(
-                        target.starts_with(&self.session.root),
+                        target.starts_with(&t.root)
+                            || (self.explorer.is_some() && target.starts_with(&self.session.root)),
                         "Path outside project"
                     );
                     self.open(&target)?;
                     self.jump(row);
                 }
             }
-            Action::Stop => {
-                self.term = None;
-                self.show_term = false;
-                self.term_focus = false
+            Action::TerminalTab(i) => {
+                self.terminals.select(i);
+                self.term_focus = true;
+            }
+            Action::Stop(i) => {
+                self.terminals.close(i);
+                self.show_term = self.terminals.current().is_some();
+                self.term_focus = self.show_term;
             }
             other => self.review_action(other)?,
         }

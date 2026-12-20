@@ -1,5 +1,6 @@
 //! Command implementations shared by the palette, menus and keyboard.
 mod developer;
+mod navigation;
 mod prompt;
 mod review;
 use crate::{app::*, commands::Cmd};
@@ -14,12 +15,31 @@ impl Workbench {
         use Cmd::*;
         self.prompt = None;
         self.term_focus = false;
-        if matches!(self.panel, Panel::Diff(_)) {
+        self.notice = None;
+        // Layout and terminal controls should leave a comparison in place.
+        if matches!(self.panel, Panel::Diff(_))
+            && !matches!(
+                cmd,
+                Sidebar
+                    | ResetPanels
+                    | Theme
+                    | Bigger
+                    | Smaller
+                    | Shell
+                    | NewTerminal
+                    | PreviousTerminal
+                    | NextTerminal
+                    | PowerShell
+                    | CommandPrompt
+                    | Wsl
+                    | RunFile
+            )
+        {
             self.panel = Panel::None
         }
         let i = self.active;
         let count = self.docs.len();
-        let root = self.session.root.clone();
+        let root = self.directory();
         match cmd {
             New => {
                 self.docs.push(Document::default());
@@ -37,6 +57,13 @@ impl Workbench {
                     self.workspace(&dir)
                 }
             }
+            CloseFolder => self.close_folder(),
+            TabName => {
+                let mut p = Prompt::new(Mode::TabName);
+                p.query = self.doc().title().to_owned();
+                p.select_all = true;
+                self.prompt = Some(p)
+            }
             Save | SaveAs => self.save(cmd == SaveAs)?,
             SaveAll => {
                 for n in 0..count {
@@ -52,7 +79,9 @@ impl Workbench {
             Reload => {
                 let path = self.path()?;
                 if !self.doc().dirty() || Self::ask("Discard changes and reload?") {
-                    self.docs[i] = Document::open(&path)?;
+                    let mut fresh = Document::open(&path)?;
+                    fresh.label = self.docs[i].label.take();
+                    self.docs[i] = fresh;
                     self.activate(i)
                 }
             }
@@ -96,6 +125,10 @@ impl Workbench {
                     self.handle(action)?
                 }
             }
+            Rename if self.language.client.is_none() => {
+                self.panel = Panel::Code;
+                self.report("Enable a language server before renaming a symbol");
+            }
             Palette | Files | Symbols | Find | Replace | Batch | Project | Goto | Patterns
             | Extract | Rename => {
                 let mut p = Prompt::new(Mode::Command(cmd));
@@ -106,7 +139,8 @@ impl Workbench {
                     }
                 }
                 if cmd == Extract {
-                    p.query = "$.".into()
+                    p.query = "$.".into();
+                    p.select_all = true;
                 }
                 self.prompt = Some(p)
             }
@@ -138,6 +172,7 @@ impl Workbench {
             Smaller => self.session.font_size = (self.session.font_size - 1).max(11),
             Settings => self.panel = Panel::Settings,
             Sidebar => self.sidebar = !self.sidebar,
+            ResetPanels => self.panes = Default::default(),
             Refresh => self.rescan(),
             Compare | Clipboard | GitDiff | Semantic | Revert => self.compare(cmd)?,
             Eol => {
@@ -145,16 +180,28 @@ impl Workbench {
                 d.set_format(d.encoding(), !d.crlf())
             }
             Encoding => self.prompt = Some(Prompt::new(Mode::Encoding)),
-            Format | Minify | Validate => {
-                let s = slate_formats::format(
-                    &self.doc().text(),
-                    &self.doc().extension(),
-                    cmd != Minify,
-                )?;
-                if cmd != Validate {
-                    self.doc_mut().replace(&s)
-                }
-                self.status = "Syntax valid".into();
+            Format | PrettyJson | Minify | Validate => {
+                let text = self.doc().text();
+                let extension = self.doc().extension();
+                let ext = if cmd == PrettyJson {
+                    "json"
+                } else {
+                    slate_formats::detect(&text, &extension)?
+                };
+                let s = slate_formats::format(&text, ext, cmd != Minify)?;
+                let message = if cmd == Validate {
+                    "Syntax valid"
+                } else if s == text {
+                    "Already formatted"
+                } else {
+                    self.doc_mut().replace(&s);
+                    if cmd == Minify {
+                        "Minified"
+                    } else {
+                        "Formatted"
+                    }
+                };
+                self.report(format!("{} · {message}", ext.to_uppercase()));
             }
             Tree => {
                 let lines = slate_formats::tree(&self.doc().text(), &self.doc().extension())?;
@@ -172,6 +219,11 @@ impl Workbench {
                     slate_formats::to_csv(&text)?
                 };
                 self.command(New)?;
+                self.doc_mut().rename_tab(if cmd == Csv {
+                    "Converted.csv"
+                } else {
+                    "Converted.yaml"
+                })?;
                 self.doc_mut().edit(&new);
                 self.jump(0)
             }
@@ -230,6 +282,7 @@ impl Workbench {
                 self.open(&path)?;
             }
             Daily => {
+                ensure!(self.explorer.is_some(), "Open a folder for daily notes");
                 let date = chrono::Local::now().format("%Y-%m-%d");
                 let path = root.join(format!("{date}.md"));
                 if !path.try_exists()? {
@@ -255,7 +308,22 @@ impl Workbench {
                 };
                 self.info(cmd.info().1, text.lines().map(String::from).collect());
             }
+            ServerSetup => self.panel = Panel::Code,
+            RetryServer => {
+                self.panel = Panel::Code;
+                ensure!(
+                    self.session.languages.contains(&self.doc().extension())
+                        && self.language_path().is_some(),
+                    "Enable this language first"
+                );
+                self.language = Language::default();
+            }
             Lsp => {
+                self.panel = Panel::Code;
+                ensure!(
+                    self.language_path().is_some(),
+                    "Open a supported, saved file inside its project folder"
+                );
                 let ext = self.doc().extension();
                 let (language, _, _) =
                     lsp::language(&ext).context("No language server mapping for this file")?;
@@ -270,19 +338,30 @@ impl Workbench {
                 self.language = Language::default();
                 self.status = "Language settings updated".into();
             }
+            Diagnostics if self.language.client.is_none() => {
+                self.panel = Panel::Code;
+                self.report("Enable a language server to receive diagnostics");
+            }
             Diagnostics => {
                 self.panel = Panel::List("Diagnostics".into(), self.language.errors.clone());
                 self.panel_top = 0;
             }
             Definition | References | Complete | Signature => self.request(cmd, "")?,
-            Shell if self.term.is_some() => {
+            Shell if self.terminals.current().is_some() => {
                 self.show_term = !self.show_term;
                 self.term_focus = self.show_term;
             }
-            Shell | PowerShell | CommandPrompt | Wsl | RunFile => {
-                let t = if cmd == RunFile {
+            PreviousTerminal | NextTerminal => {
+                ensure!(!self.terminals.tabs.is_empty(), "Open a terminal first");
+                self.terminals
+                    .cycle(if cmd == PreviousTerminal { -1 } else { 1 });
+                self.show_term = true;
+                self.term_focus = true;
+            }
+            Shell | NewTerminal | PowerShell | CommandPrompt | Wsl | RunFile => {
+                let (title, t) = if cmd == RunFile {
                     ensure!(!self.doc().dirty(), "Save the file before running");
-                    Terminal::run(&self.path()?)?
+                    (self.doc().title().to_owned(), Terminal::run(&self.path()?)?)
                 } else {
                     let program = match cmd {
                         PowerShell => {
@@ -302,9 +381,15 @@ impl Workbench {
                             }
                         }
                     };
-                    Terminal::start(&root, program, &[])?
+                    (
+                        program
+                            .trim_end_matches(".exe")
+                            .trim_start_matches("/bin/")
+                            .to_owned(),
+                        Terminal::start(&root, program, &[])?,
+                    )
                 };
-                self.term = Some(t);
+                self.terminals.add(&title, t);
                 self.show_term = true;
                 self.term_focus = true;
             }

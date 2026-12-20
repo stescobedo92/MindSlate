@@ -3,7 +3,10 @@
 mod app;
 mod canvas;
 mod commands;
+mod icons;
+mod panes;
 mod render;
+mod terminals;
 mod tools;
 use anyhow::{Result, bail};
 use app::Workbench;
@@ -20,7 +23,13 @@ impl AssetProvider for Assets {
     fn get(&self, path: &str) -> Result<Cow<'_, [u8]>> {
         match path {
             "mindslate.svg" => Ok(Cow::Borrowed(include_bytes!("../assets/mindslate.svg"))),
-            _ => bail!("Unknown asset {path}"),
+            _ => {
+                if let Some(bytes) = icons::get(path) {
+                    Ok(Cow::Borrowed(bytes))
+                } else {
+                    bail!("Unknown asset {path}")
+                }
+            }
         }
     }
 }
@@ -49,7 +58,7 @@ impl TypedActionView for Editor {
             _ => {
                 let mut app = self.0.borrow_mut();
                 if let Err(e) = app.handle(action.clone()) {
-                    app.status = format!("{e:#}")
+                    app.report(format!("{e:#}"))
                 }
                 ctx.notify();
             }

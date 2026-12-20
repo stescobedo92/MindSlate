@@ -5,10 +5,12 @@ use crate::{
     canvas::{Action, Fonts},
     commands::{Cmd, shortcut},
 };
+use crate::{panes::Panes, terminals::Tabs};
 use anyhow::{Context, Result, ensure};
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult};
+use slate_editor::explorer::{Explorer, Scan};
 use slate_editor::*;
-use slate_services::{git, lsp, terminal::Terminal};
+use slate_services::{git, lsp};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -23,6 +25,8 @@ use warpui::{SingletonEntity, ViewContext, fonts::Cache, keymap::Keystroke};
 
 #[derive(Default)]
 pub struct Language {
+    pub queued: Option<(Cmd, String, u64, usize)>,
+    pub failure: Option<String>,
     pub client: Option<lsp::Client>,
     pub synced: Option<u64>,
     pub pending: Option<(u64, Cmd, u64)>,
@@ -40,6 +44,7 @@ pub enum Panel {
     Table(slate_formats::Table),
     Diff(Comparison),
     Settings,
+    Code,
     Complete(Vec<serde_json::Value>),
 }
 #[derive(Clone, Copy)]
@@ -78,10 +83,14 @@ impl Comparison {
 pub enum Mode {
     Command(Cmd),
     Menu(&'static str),
+    Context,
+    TabName,
     Cell(usize, usize),
     Encoding,
 }
 pub struct Prompt {
+    pub origin: (f32, f32),
+    pub select_all: bool,
     pub mode: Mode,
     pub query: String,
     pub replacement: String,
@@ -92,6 +101,8 @@ impl Prompt {
     pub fn new(mode: Mode) -> Self {
         Self {
             mode,
+            origin: (12., 40.),
+            select_all: false,
             query: String::new(),
             replacement: String::new(),
             second: false,
@@ -99,6 +110,9 @@ impl Prompt {
         }
     }
     pub fn input(&mut self) -> &mut String {
+        if std::mem::take(&mut self.select_all) {
+            self.query.clear();
+        }
         if self.second {
             &mut self.replacement
         } else {
@@ -118,10 +132,14 @@ impl Prompt {
 
 pub enum Job {
     Search(Vec<Location>),
+    LocalReferences(String, Vec<Location>),
     Preview(Result<Batch>),
 }
 #[derive(Default)]
 pub struct Layout {
+    pub bottom: f32,
+    pub end: f32,
+    pub split: f32,
     pub width: f32,
     pub height: f32,
     pub x: f32,
@@ -140,14 +158,17 @@ pub struct Workbench {
     pub active: usize,
     pub status: String,
     pub index: Arc<Index>,
-    pub scan: Option<Receiver<Index>>,
+    pub scan: Option<Scan>,
+    pub explorer: Option<Explorer>,
+    pub panes: Panes,
+    pub notice: Option<(String, Instant)>,
     pub job: Option<Receiver<Job>>,
     pub sidebar: bool,
     pub side_top: usize,
     pub panel: Panel,
     pub panel_top: usize,
     pub prompt: Option<Prompt>,
-    pub term: Option<Terminal>,
+    pub terminals: Tabs,
     pub show_term: bool,
     pub term_focus: bool,
     pub language: Language,
@@ -226,13 +247,16 @@ impl Workbench {
             status: "Ready".into(),
             index: Arc::default(),
             scan: None,
+            explorer: None,
+            panes: Panes::default(),
+            notice: None,
             job: None,
             sidebar: true,
             side_top: 0,
             panel: Panel::None,
             panel_top: 0,
             prompt: None,
-            term: None,
+            terminals: Tabs::default(),
             show_term: false,
             term_focus: false,
             language: Language::default(),
@@ -277,6 +301,14 @@ impl Workbench {
         !self.docs.iter().any(Document::dirty) || Self::ask("Discard all unsaved changes?")
     }
     pub fn persist(&mut self) {
+        if self.session.root.as_os_str().is_empty() {
+            return;
+        }
+        self.session.labels = self
+            .docs
+            .iter()
+            .filter_map(|d| Some((d.path.clone()?, d.label.clone()?)))
+            .collect();
         self.session.tabs = self
             .docs
             .iter()
@@ -294,12 +326,10 @@ impl Workbench {
         let Ok(root) = path.canonicalize() else {
             return;
         };
-        if !self.session.root.as_os_str().is_empty() {
-            if !self.can_close() {
-                return;
-            }
-            self.persist();
+        if !self.can_close() {
+            return;
         }
+        self.persist();
         self.session = Session::load(&root);
         self.session.font_size = self.session.font_size.clamp(11, 26);
         self.docs = self
@@ -308,6 +338,7 @@ impl Workbench {
             .iter()
             .filter_map(|(path, pos)| {
                 let mut d = Document::open(path).ok()?;
+                d.label = self.session.labels.get(path).cloned();
                 d.go(*pos, false);
                 Some(d)
             })
@@ -315,8 +346,8 @@ impl Workbench {
         if self.docs.is_empty() {
             self.docs.push(Document::default());
         }
-        self.term = None;
-        self.show_term = false;
+        self.explorer = None;
+        self.sidebar = true;
         self.term_focus = false;
         self.job = None;
         self.inverse = None;
@@ -326,6 +357,39 @@ impl Workbench {
         self.activate(self.session.active.min(self.docs.len() - 1));
         self.rescan();
     }
+    pub fn close_folder(&mut self) {
+        self.persist();
+        self.session = Session {
+            light: self.session.light,
+            font_size: self.session.font_size,
+            ..Session::default()
+        };
+        self.index = Arc::default();
+        self.job = None;
+        self.scan = None;
+        self.explorer = None;
+        self.plan = Batch::default();
+        self.inverse = None;
+        self.side_top = 0;
+        self.activate(self.active);
+        self.status = "Folder closed · Open tabs retained".into();
+    }
+    pub fn directory(&self) -> PathBuf {
+        if !self.session.root.as_os_str().is_empty() {
+            return self.session.root.clone();
+        }
+        self.doc()
+            .path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_owned)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_default()
+    }
+    pub fn report(&mut self, message: impl Into<String>) {
+        self.status = message.into();
+        self.notice = Some((self.status.clone(), Instant::now()));
+    }
     pub fn rescan(&mut self) {
         let path = self.session.root.clone();
         // A graphical launcher can start in the filesystem root.
@@ -334,11 +398,12 @@ impl Workbench {
             self.status = "Open a project folder to index files".into();
             return;
         }
-        let (tx, rx) = mpsc::channel();
-        self.scan = Some(rx);
-        thread::spawn(move || {
-            let _ = tx.send(Index::scan(&path));
-        });
+        if let Some(tree) = &mut self.explorer {
+            tree.refresh()
+        } else {
+            self.explorer = Some(Explorer::new(&path));
+        }
+        self.scan = Some(Scan::start(path));
     }
     pub fn activate(&mut self, i: usize) {
         self.active = i.min(self.docs.len() - 1);
@@ -385,8 +450,17 @@ impl Workbench {
         let mut path = self.doc().path.clone();
         if as_new || path.is_none() {
             path = FileDialog::new()
-                .set_directory(&self.session.root)
-                .set_file_name(self.doc().title())
+                .set_directory(self.directory())
+                .set_file_name(
+                    if self.doc().path.is_none()
+                        && !self.doc().title().contains(['/', '\\', ':'])
+                        && !matches!(self.doc().title(), "." | "..")
+                    {
+                        self.doc().title()
+                    } else {
+                        self.doc().filename()
+                    },
+                )
                 .save_file();
         }
         if let Some(path) = path {
@@ -397,6 +471,7 @@ impl Workbench {
                     "Destination already open"
                 );
                 let mut target = Document::open(&path)?;
+                target.label.clone_from(&self.doc().label);
                 target.replace(&self.doc().text());
                 target.set_format(self.doc().encoding(), self.doc().crlf());
                 target.save(&path)?;
@@ -405,7 +480,15 @@ impl Workbench {
                 self.doc_mut().save(&path)?;
             }
             self.status = format!("Saved {}", self.doc().title());
-            self.rescan();
+            if self.explorer.is_some() && path.starts_with(&self.session.root) {
+                let doc = &self.docs[self.active];
+                if self.scan.is_some()
+                    || doc.filename() == ".gitignore"
+                    || !Arc::make_mut(&mut self.index).update(&path, &doc.text())
+                {
+                    self.rescan();
+                }
+            }
             if self.language.client.as_ref().is_none_or(|c| c.path != path) {
                 self.activate(self.active)
             }
@@ -457,9 +540,28 @@ impl Workbench {
     }
     pub fn tick(&mut self) -> bool {
         let mut dirty = false;
-        if let Some(index) = self.scan.as_ref().and_then(|r| r.try_recv().ok()) {
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|(_, since)| since.elapsed().as_secs() >= 7)
+        {
+            self.notice = None;
+            dirty = true;
+        }
+        if let Some(tree) = &mut self.explorer
+            && tree.poll()
+        {
+            self.side_top = self.side_top.min(tree.rows.len().saturating_sub(1));
+            if let Some(e) = tree.error.take() {
+                self.report(e);
+            }
+            dirty = true;
+        }
+        if let Some((index, complete)) = self.scan.as_mut().and_then(Scan::poll) {
             self.index = Arc::new(index);
-            self.scan = None;
+            if complete {
+                self.scan = None;
+            }
             dirty = true;
         }
         if let Some(base) = self.git_pending.as_ref().and_then(|r| r.try_recv().ok()) {
@@ -472,6 +574,11 @@ impl Workbench {
             self.job = None;
             dirty = true;
             match job {
+                Job::LocalReferences(word, hits) => {
+                    self.status = format!("{} matching lines · Text search", hits.len());
+                    self.panel = Panel::List(format!("Word references · {word}"), hits);
+                    self.panel_top = 0;
+                }
                 Job::Search(hits) => {
                     self.status = format!("{} matches", hits.len());
                     self.panel = Panel::List("Search results".into(), hits);
@@ -481,8 +588,16 @@ impl Workbench {
                 Job::Preview(Err(e)) => self.status = e.to_string(),
             }
         }
-        if let Some(t) = self.term.as_mut() {
-            dirty |= t.poll() && self.show_term
+        dirty |= self.terminals.poll() && self.show_term;
+        if self.show_term
+            && self.layout.width > 0.
+            && let Err(e) = self.terminals.resize(
+                self.layout.width,
+                self.layout.height - 28. - self.layout.bottom,
+                self.fonts.advance,
+            )
+        {
+            self.status = e.to_string();
         }
         if self
             .language
@@ -496,7 +611,9 @@ impl Workbench {
         match self.check_lsp() {
             Ok(changed) => dirty |= changed,
             Err(e) => {
-                self.status = format!("LSP · {e:#}");
+                self.language.failure = Some(format!("{e:#}"));
+                self.language.queued = None;
+                self.report(format!("LSP · {e:#}"));
                 self.language.client = None;
                 dirty = true;
             }
@@ -564,14 +681,60 @@ impl Workbench {
                     self.open(Path::new(&path))?
                 }
             }
-            Action::Menu(group) => self.prompt = Some(Prompt::new(Mode::Menu(group))),
+            Action::Menu(group, x) => {
+                if self
+                    .prompt
+                    .as_ref()
+                    .is_some_and(|p| p.mode == Mode::Menu(group))
+                {
+                    self.prompt = None;
+                } else {
+                    let mut p = Prompt::new(Mode::Menu(group));
+                    p.origin = (x, 40.);
+                    self.prompt = Some(p);
+                }
+            }
+            Action::Context(x, y) => {
+                let mut p = Prompt::new(Mode::Context);
+                p.origin = (x, y);
+                self.prompt = Some(p);
+            }
             Action::Tab(i) => self.activate(i),
+            Action::RenameTab(i) => {
+                self.activate(i);
+                self.command(Cmd::TabName)?;
+            }
             Action::Close(i) => self.close(i),
-            Action::Click(x, y, extend, count) => self.click(x, y, extend, count),
+            Action::Click(x, y, extend, count) => {
+                self.panes.selecting = self.prompt.is_none()
+                    && x >= self.layout.x + 60.
+                    && x < self.layout.end
+                    && y >= TOP
+                    && y < self.layout.bottom;
+                self.click(x, y, extend, count)
+            }
+            Action::Resize(d, reset) => self.panes.begin(d, reset),
+            Action::Drag(x, y) => {
+                if self.panes.dragging.is_some() {
+                    self.panes
+                        .drag(x, y, self.layout.width, self.layout.height, self.layout.x)
+                } else if self.panes.selecting && x >= self.layout.x + 60. {
+                    self.click(x, y, true, 1)
+                }
+            }
+            Action::Release => {
+                self.panes.end();
+                return Ok(());
+            }
             Action::Scroll(x, y, lines) => self.scroll(x, y, lines),
-            Action::Side(i) => {
-                if let Some(path) = self.index.files.get(i).cloned() {
-                    self.open(&path)?
+            Action::Side(path, directory) => {
+                if directory {
+                    if let Some(tree) = &mut self.explorer {
+                        tree.toggle(&path);
+                        self.side_top = self.side_top.min(tree.rows.len().saturating_sub(1));
+                    }
+                } else {
+                    self.open(&path)?;
                 }
             }
             Action::Jump(row) => self.jump(row),
@@ -598,7 +761,7 @@ impl Workbench {
             p.input().push_str(s);
             p.selected = 0;
         } else if self.term_focus {
-            if let Some(t) = &mut self.term {
+            if let Some(t) = self.terminals.current_mut() {
                 t.write(s)?
             }
         } else if !matches!(self.panel, Panel::Diff(_)) {
@@ -621,7 +784,7 @@ impl Workbench {
         if self.prompt.is_some() {
             return self.prompt_key(k);
         }
-        if self.term_focus && cmd != Some(Cmd::Shell) {
+        if self.term_focus && !matches!(cmd, Some(Cmd::Shell | Cmd::NewTerminal)) {
             return self.term_key(k);
         }
         if let Some(cmd) = cmd {
@@ -726,15 +889,16 @@ impl Workbench {
             p.selected = p.selected.saturating_add_signed(lines);
             return;
         }
-        if self.show_term && y > self.layout.height - 245. {
-            if let Some(t) = &mut self.term {
+        if self.show_term && y > self.layout.bottom {
+            if let Some(t) = self.terminals.current_mut() {
                 t.scroll(-lines)
             }
         } else if x < self.layout.x {
-            self.side_top = self
-                .side_top
-                .saturating_add_signed(lines)
-                .min(self.index.files.len().saturating_sub(1))
+            self.side_top = self.side_top.saturating_add_signed(lines).min(
+                self.explorer
+                    .as_ref()
+                    .map_or(0, |tree| tree.rows.len().saturating_sub(1)),
+            )
         } else if !matches!(self.panel, Panel::None | Panel::Preview(_))
             && (matches!(self.panel, Panel::Diff(_))
                 || x > self.layout.x + 68. + self.layout.cols as f32 * self.layout.cell)

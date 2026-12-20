@@ -9,6 +9,7 @@ impl Workbench {
         let title = match &self.panel {
             Panel::Preview(_) => "Markdown preview",
             Panel::List(title, _) => title,
+            Panel::Code => "Language services",
             Panel::Settings => "Project settings",
             Panel::Table(_) => "CSV table  ·  Click a cell to edit",
             Panel::Complete(_) => "Completion suggestions",
@@ -21,12 +22,11 @@ impl Workbench {
             14.,
             p.fg,
         );
-        self.button(
+        self.icon_button(
             c,
             [x + w - 36., TOP + 5., 30., 27.],
-            "×",
+            ico::CLOSE,
             Action::Dismiss,
-            false,
         );
         c.rect(x, TOP + 38., w, 1., p.edge);
         let y = TOP + 49.;
@@ -157,6 +157,88 @@ impl Workbench {
                     )
                 }
             }
+            Panel::Code => {
+                let ext = self.doc().extension();
+                let enabled = self.session.languages.contains(&ext);
+                let service = slate_services::lsp::language(&ext);
+                let ready = self
+                    .language
+                    .client
+                    .as_ref()
+                    .is_some_and(|client| client.ready);
+                let status = if ready {
+                    "Ready"
+                } else if self.language.client.is_some() {
+                    "Starting…"
+                } else if self.language.failure.is_some() {
+                    "Unavailable"
+                } else {
+                    "Off"
+                };
+                let mut top = y;
+                let mut label = |text: &str, fg| {
+                    c.label([x + 16., top, w - 28.], text, self.fonts.ui, 13., fg);
+                    top += 24.;
+                };
+                label(&format!("{}   ·   {status}", ext.to_uppercase()), p.accent);
+                if let Some((_, server, _)) = service {
+                    label(&format!("Server   {server}"), p.fg);
+                    if self.language_path().is_none() {
+                        label("Save the file inside an open project.", p.orange);
+                    } else if let Some(message) = &self.language.failure {
+                        label(message, p.red);
+                        label("Check PATH and restart the server.", p.soft);
+                    } else if !enabled {
+                        label("Enable for this project to use diagnostics,", p.soft);
+                        label("rename, hints and semantic navigation.", p.soft);
+                    } else if ready {
+                        label(
+                            &format!("{} diagnostics", self.language.errors.len()),
+                            p.soft,
+                        );
+                    }
+                } else {
+                    label("Local suggestions and text search are available.", p.soft);
+                    label("Server support requires a saved code file.", p.orange);
+                    label("Rust, Go, Python, PHP, JavaScript or TypeScript", p.soft);
+                }
+                top += 8.;
+                let mut commands = vec![];
+                if service.is_some() && self.language_path().is_some() {
+                    commands.push((
+                        if enabled {
+                            "Disable language server"
+                        } else {
+                            "Enable language server"
+                        },
+                        Cmd::Lsp,
+                    ));
+                    if enabled {
+                        commands.push(("Restart language server", Cmd::RetryServer));
+                    }
+                    if ready {
+                        commands.push(("Show diagnostics", Cmd::Diagnostics));
+                    }
+                } else {
+                    commands.push(("Open folder", Cmd::Folder));
+                    commands.push(("Save as", Cmd::SaveAs));
+                }
+                commands.push(("Completion suggestions", Cmd::Complete));
+                commands.push(("Find references", Cmd::References));
+                for (i, (name, cmd)) in commands.into_iter().enumerate() {
+                    if top + 30. > bottom {
+                        break;
+                    }
+                    self.button(
+                        c,
+                        [x + 10., top, w - 20., 29.],
+                        name,
+                        Action::Run(cmd),
+                        i == 0,
+                    );
+                    top += 34.;
+                }
+            }
             Panel::Settings => {
                 for (i, cmd) in [
                     Cmd::Theme,
@@ -183,63 +265,11 @@ impl Workbench {
             _ => {}
         }
     }
-    pub(super) fn terminal_view(&self, c: &mut Canvas, p: Colors, top: f32) {
-        c.next();
-        let w = self.layout.width;
-        c.rect(0., top, w, 222., p.bg);
-        c.rect(0., top, w, 1., p.edge);
-        c.hit([0., top, w, 222.], Action::TerminalFocus);
-        c.label(
-            [17., top + 9., 140.],
-            "TERMINAL",
-            self.fonts.bold,
-            12.,
-            if self.term_focus { p.accent } else { p.soft },
-        );
-        let Some(term) = &self.term else { return };
-        c.label(
-            [117., top + 8., w - 233.],
-            if term.ended {
-                "Process exited"
-            } else {
-                "Active session  ·  Esc to return to the editor"
-            },
-            self.fonts.ui,
-            12.,
-            p.quiet,
-        );
-        self.button(
-            c,
-            [w - 100., top + 4., 51., 25.],
-            "Stop",
-            Action::Stop,
-            false,
-        );
-        self.button(
-            c,
-            [w - 42., top + 4., 32., 25.],
-            "─",
-            Action::Run(Cmd::Shell),
-            false,
-        );
-        for (i, line) in term.screen().lines().enumerate().take(10) {
-            let y = top + 32. + 18. * i as f32;
-            let link = slate_services::terminal::source_location(line).is_some();
-            if link {
-                c.hit([0., y, w, 18.], Action::TerminalLine(line.into()));
-            }
-            c.label(
-                [18., y, w - 36.],
-                line,
-                self.fonts.mono,
-                13.,
-                if link { p.blue } else { p.soft },
-            );
-        }
-    }
     pub(super) fn diff_view(&self, c: &mut Canvas, p: Colors, d: &Comparison, bottom: f32) {
         let x = self.layout.x;
         let w = self.layout.width - x;
+        let a = self.layout.split - x;
+        let b = w - a;
         let top = TOP + 5.;
         c.rect(x, TOP, w, 70., p.chrome);
         let count = d.blocks.len();
@@ -254,11 +284,11 @@ impl Workbench {
             13.,
             p.accent,
         );
-        self.button(c, [x + 126., top, 36., 27.], "↑", Action::Hunk(-1), false);
-        self.button(c, [x + 165., top, 36., 27.], "↓", Action::Hunk(1), false);
+        self.icon_button(c, [x + 126., top, 36., 27.], ico::UP, Action::Hunk(-1));
+        self.icon_button(c, [x + 165., top, 36., 27.], ico::DOWN, Action::Hunk(1));
         if matches!(d.source, Source::Batch) {
             let included = self.plan.0[self.file].included;
-            self.button(c, [x + 211., top, 43., 27.], "‹", Action::File(-1), false);
+            self.icon_button(c, [x + 211., top, 43., 27.], ico::LEFT, Action::File(-1));
             c.label(
                 [x + 253., top + 5., 111.],
                 format!("File {} / {}", self.file + 1, self.plan.0.len()),
@@ -266,7 +296,7 @@ impl Workbench {
                 13.,
                 p.soft,
             );
-            self.button(c, [x + 355., top, 35., 27.], "›", Action::File(1), false);
+            self.icon_button(c, [x + 355., top, 35., 27.], ico::RIGHT, Action::File(1));
             self.button(
                 c,
                 [x + 395., top, 80., 27.],
@@ -282,33 +312,35 @@ impl Workbench {
                 true,
             );
         } else if !matches!(d.source, Source::Semantic) {
-            self.button(
+            self.control(
                 c,
                 [x + 212., top, 119., 27.],
-                "Copy to right →",
+                "Copy to right",
+                Some(ico::RIGHT),
                 Action::Merge(true),
                 true,
             );
             if matches!(d.source, Source::Tab(_)) {
-                self.button(
+                self.control(
                     c,
                     [x + 342., top, 119., 27.],
-                    "← Copy to left",
+                    "Copy to left",
+                    Some(ico::LEFT),
                     Action::Merge(false),
                     false,
                 )
             }
         }
-        self.button(c, [x + w - 38., top, 31., 27.], "×", Action::Dismiss, false);
+        self.icon_button(c, [x + w - 38., top, 31., 27.], ico::CLOSE, Action::Dismiss);
         c.label(
-            [x + 14., top + 35., w / 2. - 24.],
+            [x + 14., top + 35., a - 24.],
             &d.label,
             self.fonts.bold,
             13.,
             p.red,
         );
         c.label(
-            [x + w / 2. + 14., top + 35., w / 2. - 25.],
+            [self.layout.split + 14., top + 35., b - 25.],
             if matches!(d.source, Source::Batch) {
                 "Proposed changes"
             } else {
@@ -320,16 +352,20 @@ impl Workbench {
         );
         let y = top + 65.;
         for (side, text) in [&d.left, &d.right].iter().enumerate() {
-            let left = x + side as f32 * w / 2.;
+            let (left, width) = if side == 0 {
+                (x, a)
+            } else {
+                (self.layout.split, b)
+            };
             let old = side == 0;
             for display in (self.panel_top..d.alignment.rows).take(((bottom - y) / 24.) as usize) {
                 let top = y + (display - self.panel_top) as f32 * 24.;
                 let Some((row, line, changed)) = d.alignment.line(side, display, text) else {
-                    c.rect(left, top, w / 2., 24., p.chrome);
+                    c.rect(left, top, width, 24., p.chrome);
                     continue;
                 };
                 if let Some(i) = changed {
-                    c.rect(left, top, w / 2., 24., if old { p.minus } else { p.plus });
+                    c.rect(left, top, width, 24., if old { p.minus } else { p.plus });
                     if i == d.current {
                         c.rect(left, top, 3., 24., if old { p.red } else { p.accent })
                     }
@@ -342,7 +378,7 @@ impl Workbench {
                     p.quiet,
                 );
                 c.label(
-                    [left + 48., top + 2., w / 2. - 54.],
+                    [left + 48., top + 2., width - 54.],
                     line.replace('\t', "    "),
                     self.fonts.mono,
                     14.,
@@ -350,6 +386,5 @@ impl Workbench {
                 );
             }
         }
-        c.rect(x + w / 2., top + 32., 1., bottom - top - 32., p.edge);
     }
 }

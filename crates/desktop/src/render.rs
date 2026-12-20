@@ -1,6 +1,8 @@
 //! Desktop chrome and editor viewport composed from native WarpUI elements.
+mod explorer;
 mod panels;
 mod popup;
+mod terminal;
 use crate::{
     app::*,
     canvas::{Action, Canvas, rgb},
@@ -75,66 +77,122 @@ impl Colors {
         }
     }
 }
+use crate::{icons as ico, panes::Divider};
 fn file_icon(ext: &str, p: Colors) -> (&'static str, u32) {
-    match ext {
-        "rs" => ("RS", p.orange),
-        "json" | "jsonl" => ("{}", p.orange),
-        "py" => ("Py", p.blue),
-        "js" | "ts" => ("JS", p.orange),
-        "md" => ("M↓", p.blue),
-        "csv" => ("▦", p.accent),
-        "go" => ("Go", p.blue),
-        "xml" | "html" => ("<>", p.red),
-        "toml" | "yaml" | "yml" => ("≡", p.red),
-        _ => ("¶", p.quiet),
+    match ext.to_ascii_lowercase().as_str() {
+        "rs" => (ico::RUST, p.orange),
+        "go" => (ico::GO, p.blue),
+        "json" | "jsonl" => (ico::JSON, p.orange),
+        "md" | "mdx" => (ico::MARKDOWN, p.blue),
+        "csv" | "tsv" => (ico::TABLE, p.accent),
+        "toml" | "yaml" | "yml" | "ini" => (ico::CONFIG, p.red),
+        "sql" => (ico::DATABASE, p.orange),
+        "xml" | "html" | "css" | "svg" => (ico::CODE, p.red),
+        "py" | "ts" | "tsx" | "java" | "php" | "c" | "cpp" | "h" => (ico::CODE, p.blue),
+        "js" | "jsx" | "mjs" => (ico::CODE, p.orange),
+        "sh" | "ps1" | "bat" => (ico::TERMINAL, p.accent),
+        _ => (ico::FILE, p.soft),
     }
 }
 impl Workbench {
     fn button(&self, c: &mut Canvas, b: [f32; 4], name: &str, a: Action, active: bool) {
+        self.control(c, b, name, None, a, active)
+    }
+    fn icon_button(&self, c: &mut Canvas, b: [f32; 4], icon: &'static str, a: Action) {
+        self.control(c, b, "", Some(icon), a, false)
+    }
+    fn control(
+        &self,
+        c: &mut Canvas,
+        b: [f32; 4],
+        name: &str,
+        icon: Option<&'static str>,
+        a: Action,
+        active: bool,
+    ) {
         let p = Colors::get(self.session.light);
         let [x, y, w, h] = b;
         let hover = c.hit(b, a);
         if active || hover {
             c.rounded(b, if active { p.tint } else { p.edge }, 5.)
         }
-        c.label(
-            [x + 9., y + (h - 18.) / 2., w - 12.],
-            name,
-            self.fonts.ui,
-            13.,
-            if active {
-                p.accent
-            } else if hover {
-                p.fg
-            } else {
-                p.soft
-            },
+        let fg = if active {
+            p.accent
+        } else if hover {
+            p.fg
+        } else {
+            p.soft
+        };
+        let offset = if let Some(icon) = icon {
+            let left = if name.is_empty() { (w - 16.) / 2. } else { 8. };
+            c.icon(x + left, y + (h - 16.) / 2., 16., icon, fg);
+            29.
+        } else {
+            9.
+        };
+        if !name.is_empty() {
+            c.label(
+                [x + offset, y + (h - 18.) / 2., w - offset - 2.],
+                name,
+                self.fonts.ui,
+                13.,
+                fg,
+            )
+        }
+    }
+    fn divider(&self, c: &mut Canvas, p: Colors, line: [f32; 4], id: Divider) {
+        let [x, y, w, h] = line;
+        let area = if h > w {
+            [x - 4., y, 9., h]
+        } else {
+            [x, y - 4., w, 9.]
+        };
+        let hot = c.hit(area, Action::Resize(id, false)) || self.panes.dragging == Some(id);
+        let thick = if hot { 3. } else { 1. };
+        c.rect(
+            x,
+            y,
+            if h > w { thick } else { w },
+            if w > h { thick } else { h },
+            if hot { p.accent } else { p.edge },
         );
+        if !hot {
+            if h > w {
+                c.rounded([x - 1., y + h * 0.5 - 15., 3., 30.], p.quiet, 1.5);
+            } else {
+                c.rounded([x + w * 0.5 - 15., y - 1., 30., 3.], p.quiet, 1.5);
+            }
+        }
     }
     pub fn draw(&mut self, c: &mut Canvas, w: f32, h: f32) {
         let p = Colors::get(self.session.light);
-        let x = if self.sidebar && w >= 740. { 214. } else { 0. };
-        let bottom = h - 28. - if self.show_term { 222. } else { 0. };
-        let end = if matches!(self.panel, Panel::None | Panel::Diff(_)) {
-            w
-        } else {
-            w - ((w - x) * 0.44).clamp(225., 540.)
-        };
+        let inspect = !matches!(self.panel, Panel::None | Panel::Diff(_));
+        let bounds = self
+            .panes
+            .bounds(w, h, self.sidebar, inspect, self.show_term);
+        let (x, end, bottom) = (bounds.left, bounds.right, bounds.bottom);
         let font = self.session.font_size as f32;
         let step = (font * 1.58).ceil();
         let cell = font * self.fonts.advance;
-        let first = self.layout.width == 0.;
+        let resized = self.layout.width != w
+            || self.layout.height != h
+            || self.layout.end != end
+            || self.layout.x != x
+            || self.layout.bottom != bottom;
         self.layout = Layout {
             width: w,
             height: h,
+            end,
+            bottom,
+            split: bounds.split,
             x,
             cell,
             step,
             rows: (((bottom - TOP) / step) as usize).max(1),
             cols: (((end - x - 78.) / cell) as usize).max(2),
         };
-        if first {
-            self.reveal()
+        if resized {
+            self.reveal();
         }
         c.hover = self.hover;
         c.rect(0., 0., w, h, p.bg);
@@ -146,14 +204,49 @@ impl Workbench {
             self.diff_view(c, p, diff, bottom)
         } else {
             self.editor_view(c, p, end, bottom);
-            if end < w {
+            if inspect {
                 self.panel_view(c, p, end, bottom)
             }
         }
         if self.show_term {
             self.terminal_view(c, p, bottom)
         }
+        c.next();
+        if x > 0. {
+            self.divider(c, p, [x - 1., 81., 1., bottom - 81.], Divider::Explorer);
+        }
+        if inspect {
+            self.divider(c, p, [end, TOP, 1., bottom - TOP], Divider::Inspector);
+        }
+        if matches!(self.panel, Panel::Diff(_)) {
+            self.divider(
+                c,
+                p,
+                [bounds.split, TOP + 34., 1., bottom - TOP - 34.],
+                Divider::Compare,
+            );
+        }
+        if self.show_term {
+            self.divider(c, p, [0., bottom, w, 1.], Divider::Terminal);
+        }
         self.footer(c, p);
+        if let Some((message, _)) = &self.notice
+            && self.prompt.is_none()
+        {
+            let size = (message.chars().count() as f32 * 7.6 + 38.)
+                .clamp(200., 620.)
+                .min(w - 28.);
+            c.next();
+            c.rounded([w - size - 14., h - 80., size, 39.], p.edge, 7.);
+            c.rect(w - size - 14., h - 75., 3., 29., p.accent);
+            c.label(
+                [w - size, h - 70., size - 22.],
+                message.lines().next().unwrap_or_default(),
+                self.fonts.ui,
+                13.,
+                p.fg,
+            );
+        }
         if let Some(prompt) = &self.prompt {
             self.popup(c, p, prompt)
         }
@@ -163,8 +256,7 @@ impl Workbench {
         let w = self.layout.width;
         c.rect(0., 0., w, 41., p.chrome);
         let start = if cfg!(target_os = "macos") { 82. } else { 14. };
-        c.rounded([start, 9., 24., 24.], p.accent, 6.);
-        c.label([start + 3., 11., 23.], ">_", self.fonts.mono, 15., p.bg);
+        c.logo(start, 6., 29.);
         c.label(
             [start + 34., 10., 92.],
             "MindSlate",
@@ -191,7 +283,7 @@ impl Workbench {
                 c,
                 [x, 6., width, 29.],
                 title,
-                Action::Menu(title),
+                Action::Menu(title, x),
                 matches!(&self.prompt,Some(pr) if pr.mode==Mode::Menu(title)),
             );
             x += width + 1.;
@@ -208,68 +300,74 @@ impl Workbench {
         }
         if !cfg!(target_os = "macos") {
             for (i, (text, action)) in [
-                ("─", Action::Minimize),
-                ("□", Action::Maximize),
-                ("×", Action::Quit),
+                (ico::MINIMIZE, Action::Minimize),
+                (ico::MAXIMIZE, Action::Maximize),
+                (ico::CLOSE, Action::Quit),
             ]
             .into_iter()
             .enumerate()
             {
-                self.button(
-                    c,
-                    [w - 113. + 38. * i as f32, 3., 35., 34.],
-                    text,
-                    action,
-                    false,
-                )
+                self.icon_button(c, [w - 113. + 38. * i as f32, 3., 35., 34.], text, action)
             }
         }
         c.rect(0., 41., w, 1., p.edge);
         c.rect(0., 42., w, 38., p.chrome);
         x = 9.;
-        for (name, cmd, width) in [
-            ("+  New", New, 69.),
-            ("Open", Open, 55.),
-            ("Save", Save, 51.),
-            ("", Save, 17.),
-            ("Undo", Undo, 56.),
-            ("Redo", Redo, 56.),
-            ("", Save, 17.),
-            ("Find", Find, 49.),
-            ("Replace", Replace, 68.),
-            ("Compare", Compare, 75.),
-            ("", Save, 17.),
-            ("Format", Format, 63.),
-            ("Preview", Markdown, 71.),
+        for (name, cmd, width, icon) in [
+            ("New", New, 65., ico::NEW),
+            ("Open", Open, 69., ico::OPEN),
+            ("Save", Save, 63., ico::SAVE),
+            ("Undo", Undo, 67., ico::UNDO),
+            ("Redo", Redo, 67., ico::REDO),
+            ("Find", Find, 61., ico::SEARCH),
+            ("Replace", Replace, 82., ico::REPLACE),
+            ("Compare", Compare, 89., ico::SPLIT),
+            ("Format", Format, 81., ico::FORMAT),
+            ("Preview", Markdown, 84., ico::EYE),
         ] {
-            if x + width > w - 260. {
+            if x + width > w - 277. {
                 break;
             }
-            if name.is_empty() {
-                c.rect(x + 8., 51., 1., 19., p.edge)
-            } else {
-                self.button(c, [x, 46., width, 29.], name, Action::Run(cmd), false)
-            }
+            self.control(
+                c,
+                [x, 46., width, 29.],
+                name,
+                Some(icon),
+                Action::Run(cmd),
+                false,
+            );
             x += width;
+            if matches!(cmd, Save | Redo | Compare) {
+                c.rect(x + 4., 51., 1., 19., p.edge);
+                x += 10.;
+            }
         }
-        self.button(
+        self.control(
             c,
-            [w - 226., 46., 67., 28.],
-            "▷  Run",
+            [w - 250., 46., 66., 28.],
+            "Run",
+            Some(ico::PLAY),
             Action::Run(RunFile),
             true,
         );
-        self.button(
+        self.control(
             c,
-            [w - 153., 46., 90., 28.],
-            ">_  Terminal",
+            [w - 177., 46., 94., 28.],
+            "Terminal",
+            Some(ico::TERMINAL),
             Action::Run(Shell),
             self.show_term,
         );
-        self.button(
+        let (label, icon) = if self.session.light {
+            ("Dark", ico::MOON)
+        } else {
+            ("Light", ico::SUN)
+        };
+        self.control(
             c,
-            [w - 59., 46., 52., 28.],
-            if self.session.light { "Dark" } else { "Light" },
+            [w - 79., 46., 73., 28.],
+            label,
+            Some(icon),
             Action::Run(Theme),
             false,
         );
@@ -299,7 +397,7 @@ impl Workbench {
                 c.rect(x, 81., 151., 2., p.accent)
             }
             let (icon, color) = file_icon(&d.extension(), p);
-            c.label([x + 11., 92., 22.], icon, self.fonts.mono, 12., color);
+            c.icon(x + 10., 91., 17., icon, color);
             c.label(
                 [x + 34., 90., 91.],
                 d.title(),
@@ -307,106 +405,19 @@ impl Workbench {
                 13.,
                 if active { p.fg } else { p.soft },
             );
-            self.button(
-                c,
-                [x + 121., 86., 28., 26.],
-                if d.dirty() { "●" } else { "×" },
-                Action::Close(i),
-                false,
-            );
-            x += 152.
-        }
-        self.button(c, [x + 3., 86., 31., 27.], "+", Action::Run(New), false);
-    }
-    fn sidebar_view(&self, c: &mut Canvas, p: Colors, bottom: f32) {
-        let w = self.layout.x;
-        c.rect(0., 81., w, bottom - 81., p.chrome);
-        c.rect(w - 1., 81., 1., bottom - 81., p.edge);
-        c.label([17., 93., 120.], "EXPLORER", self.fonts.bold, 11., p.quiet);
-        self.button(
-            c,
-            [141., 86., 30., 26.],
-            "R",
-            Action::Run(Cmd::Refresh),
-            false,
-        );
-        self.button(
-            c,
-            [171., 86., 36., 26.],
-            "•••",
-            Action::Run(Cmd::Folder),
-            false,
-        );
-        let root = self
-            .session
-            .root
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy();
-        c.label(
-            [16., 126., 184.],
-            format!("v   {root}"),
-            self.fonts.bold,
-            14.,
-            p.fg,
-        );
-        c.hit([0., 119., w, 31.], Action::Run(Cmd::Folder));
-        let n = ((bottom - 228.) / 27.) as usize;
-        let mut y = 155.;
-        for (i, path) in self
-            .index
-            .files
-            .iter()
-            .enumerate()
-            .skip(self.side_top)
-            .take(n)
-        {
-            let rel = path.strip_prefix(&self.session.root).unwrap_or(path);
-            let (icon, fg) = file_icon(path.extension().and_then(|s| s.to_str()).unwrap_or(""), p);
-            let active = self.doc().path.as_ref() == Some(path);
-            let b = [7., y - 3., w - 14., 26.];
-            let hover = c.hit(b, Action::Side(i));
-            if active || hover {
-                c.rounded(b, if active { p.tint } else { p.edge }, 5.)
-            }
-            c.label([24., y + 2., 23.], icon, self.fonts.mono, 12., fg);
-            c.label(
-                [49., y, w - 62.],
-                rel.to_string_lossy().replace('\\', "/"),
-                self.fonts.ui,
-                13.,
-                if active { p.accent } else { p.soft },
-            );
-            y += 27.;
-        }
-        if self.index.files.is_empty() {
-            self.button(
-                c,
-                [16., 158., 168., 29.],
-                if self.scan.is_some() {
-                    "Indexing…"
+            if d.dirty() {
+                let hover = c.hit([x + 121., 86., 28., 26.], Action::Close(i));
+                if hover {
+                    c.icon(x + 127., 91., 16., ico::CLOSE, p.fg);
                 } else {
-                    "Open folder…"
-                },
-                Action::Run(Cmd::Folder),
-                true,
-            )
+                    c.rounded([x + 131., 95., 8., 8.], p.accent, 4.);
+                }
+            } else {
+                self.icon_button(c, [x + 121., 86., 28., 26.], ico::CLOSE, Action::Close(i));
+            }
+            x += 152.;
         }
-        c.rect(15., bottom - 72., w - 30., 1., p.edge);
-        self.button(
-            c,
-            [9., bottom - 65., w - 18., 26.],
-            &format!("{} files      Ctrl + P", self.index.files.len()),
-            Action::Run(Cmd::Files),
-            false,
-        );
-        self.button(
-            c,
-            [9., bottom - 35., w - 18., 26.],
-            &format!("{} symbols      Ctrl + T", self.index.symbols.len()),
-            Action::Run(Cmd::Symbols),
-            false,
-        );
+        self.icon_button(c, [x + 3., 86., 31., 27.], ico::PLUS, Action::Run(New));
     }
     fn footer(&self, c: &mut Canvas, p: Colors) {
         let w = self.layout.width;
@@ -502,7 +513,7 @@ impl Workbench {
                 if active { p.accent } else { p.quiet },
             );
             if d.bookmarks.contains(&row) {
-                c.label([x + 3., y + 3., 14.], "♦", self.fonts.ui, 13., p.orange)
+                c.icon(x + 3., y + 4., 14., ico::BOOKMARK, p.orange)
             }
             if self.language.errors.iter().any(|l| l.row == row) {
                 c.rect(x + 4., y + 4., 5., m.step - 8., p.red)

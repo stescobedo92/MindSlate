@@ -1,12 +1,88 @@
 use super::*;
 
 impl Workbench {
+    /// Menu rows stay under the clicked heading. Keep the heading bar interactive
+    /// so switching menus never requires an extra click outside the current one.
+    fn menu(&self, c: &mut Canvas, p: Colors, prompt: &Prompt) {
+        let choices = self.choices(prompt);
+        let m = &self.layout;
+        let w = if prompt.mode == Mode::Context {
+            274.0_f32
+        } else {
+            384.0_f32
+        }
+        .min(m.width - 12.);
+        let count = choices.len();
+        let n = (((m.height - 79.) / 30.) as usize).max(1).min(count);
+        let selected = prompt.selected.min(count.saturating_sub(1));
+        let first = (selected + 1).saturating_sub(n);
+        let offset = if prompt.query.is_empty() { 6. } else { 31. };
+        let h = offset + 30. * n.max(1) as f32 + 6.;
+        let x = prompt.origin.0.min(m.width - w - 6.).max(4.);
+        let y = prompt.origin.1.min(m.height - h - 6.).max(40.);
+        c.next();
+        c.hit([0., 40., m.width, m.height - 40.], Action::Escape);
+        c.rounded([x + 2., y + 4., w, h], p.bar, 8.);
+        c.rounded([x - 1., y - 1., w + 2., h + 2.], p.quiet, 8.);
+        c.rounded([x, y, w, h], p.chrome, 7.);
+        if !prompt.query.is_empty() {
+            c.label(
+                [x + 14., y + 6., w - 28.],
+                &prompt.query,
+                self.fonts.mono,
+                13.,
+                p.accent,
+            );
+        }
+        if choices.is_empty() {
+            c.label(
+                [x + 14., y + offset + 5., w - 26.],
+                "No matching actions",
+                self.fonts.ui,
+                13.,
+                p.quiet,
+            );
+        }
+        for (i, item) in choices.iter().enumerate().skip(first).take(n) {
+            let top = y + offset + (i - first) as f32 * 30.;
+            let area = [x + 5., top, w - 10., 29.];
+            let hover = c.hit(area, Action::Pick(item.index));
+            if hover || selected == i {
+                c.rounded(area, if hover { p.edge } else { p.tint }, 4.);
+            }
+            let (_, _, binding) = Cmd::ALL[item.index].info();
+            let keys = if binding.is_empty() {
+                0.
+            } else if w < 320. {
+                74.
+            } else {
+                119.
+            };
+            c.label(
+                [x + 14., top + 5., w - 22. - keys],
+                &item.name,
+                self.fonts.ui,
+                13.,
+                if selected == i { p.accent } else { p.fg },
+            );
+            if keys > 0. {
+                c.label(
+                    [x + w - keys, top + 6., keys - 6.],
+                    binding,
+                    self.fonts.mono,
+                    12.,
+                    p.quiet,
+                );
+            }
+        }
+    }
     pub(super) fn popup(&self, c: &mut Canvas, p: Colors, prompt: &Prompt) {
         let m = &self.layout;
         let choices = self.choices(prompt);
         let title = match prompt.mode {
             Mode::Command(cmd) => cmd.info().1,
-            Mode::Menu(group) => group,
+            Mode::Menu(_) | Mode::Context => return self.menu(c, p, prompt),
+            Mode::TabName => "Rename tab",
             Mode::Cell(_, _) => "Edit cell",
             Mode::Encoding => "Text encoding",
         };
@@ -58,6 +134,12 @@ impl Workbench {
                 "Replace with…"
             } else if search {
                 "Find…"
+            } else if prompt.mode == Mode::TabName {
+                "Leave blank to use the file name"
+            } else if matches!(prompt.mode, Mode::Cell(_, _)) {
+                "Cell value"
+            } else if prompt.mode == Mode::Command(Cmd::Extract) {
+                "$.field or /field"
             } else {
                 "Type to search…"
             };
@@ -70,6 +152,15 @@ impl Workbench {
             );
             c.rounded([x + 17., top + 1., w - 34., 36.], p.bg, 5.);
             c.hit([x + 16., top, w - 32., 38.], Action::Field(i == 1));
+            if active && prompt.select_all {
+                c.rect(
+                    x + 28.,
+                    top + 7.,
+                    (val.width() as f32 * 15. * self.fonts.advance).min(w - 56.),
+                    23.,
+                    p.selection,
+                );
+            }
             c.label(
                 [x + 29., top + 8., w - 60.],
                 if val.is_empty() { hint } else { val },
@@ -177,7 +268,11 @@ impl Workbench {
                 p.quiet,
             );
         }
-        let hint = if double {
+        let hint = if prompt.mode == Mode::TabName {
+            "Tab label only     Enter   Rename     Esc   Cancel     Clear to reset"
+        } else if prompt.mode == Mode::Command(Cmd::Extract) {
+            "Use $.field, $.rows[0].field or /rows/0/field      Enter   Extract"
+        } else if double {
             "Tab   Switch field          Enter   Confirm          Esc   Cancel"
         } else {
             "↑ ↓   Navigate          Enter   Confirm          Esc   Cancel"

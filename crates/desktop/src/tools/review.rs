@@ -74,7 +74,9 @@ impl Workbench {
                 .find(|d| d.path.as_ref() == Some(&c.path))
             {
                 let pos = d.cursor();
-                *d = Document::open(&c.path)?;
+                let mut fresh = Document::open(&c.path)?;
+                fresh.label = d.label.take();
+                *d = fresh;
                 d.go(pos, false)
             }
         }

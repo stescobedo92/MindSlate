@@ -15,6 +15,8 @@ commands! {
     New,"File","New file","Ctrl+N";
     Open,"File","Open file","Ctrl+O";
     Folder,"File","Open folder","Ctrl+Shift+O";
+    CloseFolder,"File","Close folder","";
+    TabName,"File","Rename tab","";
     Save,"File","Save","Ctrl+S";
     SaveAs,"File","Save as","Ctrl+Shift+S";
     SaveAll,"File","Save all","Ctrl+Alt+S";
@@ -56,6 +58,7 @@ commands! {
     Sidebar,"View","Toggle project sidebar","Ctrl+B";
     Settings,"View","Open settings","Ctrl+,";
     Refresh,"View","Rebuild workspace index","F5";
+    ResetPanels,"View","Reset panel sizes","";
     Bigger,"View","Zoom in","Ctrl+=";
     Smaller,"View","Zoom out","Ctrl+-";
     Compare,"View","Compare with previous tab","Alt+D";
@@ -64,6 +67,7 @@ commands! {
     Eol,"View","Switch LF / CRLF","";
     Encoding,"View","Change text encoding","";
     Format,"Data","Format JSON / XML / SQL / YAML / CSV","Ctrl+Shift+I";
+    PrettyJson,"Data","Format JSON","";
     Minify,"Data","Minify document","";
     Validate,"Data","Validate syntax","";
     Tree,"Data","JSON / XML tree","";
@@ -83,6 +87,8 @@ commands! {
     Blame,"Git","Blame current line","";
     History,"Git","File history","";
     Lsp,"Code","Toggle LSP for this language","";
+    ServerSetup,"Code","Language server settings","";
+    RetryServer,"Code","Restart language server","";
     Diagnostics,"Code","Show diagnostics","";
     Definition,"Code","Go to definition","F12";
     References,"Code","Find references","Shift+F12";
@@ -90,6 +96,9 @@ commands! {
     Complete,"Code","Completion suggestions","Ctrl+Space";
     Signature,"Code","Parameter hints","Ctrl+Shift+Space";
     Shell,"Run","Toggle terminal","Ctrl+`";
+    NewTerminal,"Run","New terminal","Ctrl+Shift+`";
+    NextTerminal,"Run","Next terminal","";
+    PreviousTerminal,"Run","Previous terminal","";
     PowerShell,"Run","New PowerShell terminal","";
     CommandPrompt,"Run","New CMD terminal","";
     Wsl,"Run","New WSL terminal","";

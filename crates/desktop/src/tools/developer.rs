@@ -27,12 +27,30 @@ impl Workbench {
             }
             .into()
         };
-        if let Some(t) = &mut self.term {
+        if let Some(t) = self.terminals.current_mut() {
             t.write(&text)?
         }
         Ok(())
     }
     pub fn request(&mut self, cmd: Cmd, name: &str) -> Result<()> {
+        if self
+            .language
+            .client
+            .as_ref()
+            .is_some_and(|client| !client.ready)
+        {
+            self.language.queued = Some((
+                cmd,
+                name.to_string(),
+                self.doc().revision(),
+                self.doc().cursor(),
+            ));
+            self.report("Waiting for the language server to start");
+            return Ok(());
+        }
+        if self.language.client.is_none() && matches!(cmd, Cmd::Definition | Cmd::References) {
+            return self.local_navigation(cmd);
+        }
         // Local suggestions keep ordinary text editing useful without an LSP.
         if cmd == Cmd::Complete && self.language.client.is_none() {
             let d = self.doc();
@@ -61,6 +79,10 @@ impl Workbench {
             self.panel_top = 0;
             self.status = "Suggestions from this document".into();
             return Ok(());
+        }
+        if self.language.client.is_none() {
+            self.panel = Panel::Code;
+            bail!("{} needs a language server", cmd.info().1);
         }
         let method = match cmd {
             Cmd::References => "references",
@@ -103,8 +125,7 @@ impl Workbench {
             self.language.checked = true;
             let ext = self.doc().extension();
             if self.session.languages.contains(&ext)
-                && let Some(path) = &self.doc().path
-                && path.starts_with(&self.session.root)
+                && let Some(path) = self.language_path()
             {
                 let client = lsp::Client::start(&self.session.root, path, &ext)?;
                 self.language.client = Some(client);
@@ -126,10 +147,22 @@ impl Workbench {
             self.status = "Language server ready".into();
             changed = true;
         }
+        if client.ready
+            && let Some((cmd, name, revision, cursor)) = self.language.queued.take()
+            && doc.revision() == revision
+            && doc.cursor() == cursor
+        {
+            if let Err(e) = self.request(cmd, &name) {
+                self.report(e.to_string());
+            }
+            changed = true;
+        }
         for event in events {
             if event["method"] == "textDocument/publishDiagnostics" {
                 let params = &event["params"];
-                let client = self.language.client.as_ref().unwrap();
+                let Some(client) = self.language.client.as_ref() else {
+                    break;
+                };
                 if params["uri"] != client.uri
                     || params["version"]
                         .as_i64()
@@ -159,9 +192,9 @@ impl Workbench {
                     continue;
                 }
                 if let Some(message) = event["error"]["message"].as_str() {
-                    self.status = message.into();
+                    self.report(message.to_owned());
                 } else if let Err(e) = self.answer(cmd, &event["result"]) {
-                    self.status = e.to_string();
+                    self.report(e.to_string());
                 }
                 changed = true;
             }

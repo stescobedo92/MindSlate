@@ -21,7 +21,12 @@ pub enum Action {
     Maximize,
     Minimize,
     Run(Cmd),
-    Menu(&'static str),
+    Menu(&'static str, f32),
+    Context(f32, f32),
+    RenameTab(usize),
+    Resize(crate::panes::Divider, bool),
+    Drag(f32, f32),
+    Release,
     Tab(usize),
     Close(usize),
     Key(Keystroke),
@@ -44,10 +49,11 @@ pub enum Action {
     Apply,
     File(isize),
     TerminalFocus,
-    Stop,
+    TerminalTab(usize),
+    Stop(usize),
     TerminalLine(String),
     Task(usize),
-    Side(usize),
+    Side(std::path::PathBuf, bool),
     Dismiss,
     Hover(Option<usize>),
 }
@@ -74,6 +80,25 @@ pub struct Canvas {
     pub hover: Option<usize>,
 }
 impl Canvas {
+    pub fn icon(&mut self, x: f32, y: f32, side: f32, path: &'static str, color: u32) {
+        self.put(x, y, side, side, Icon::new(path, rgb(color)).finish());
+    }
+    pub fn logo(&mut self, x: f32, y: f32, side: f32) {
+        use warpui::assets::asset_cache::AssetSource;
+        self.put(
+            x,
+            y,
+            side,
+            side,
+            Image::new(
+                AssetSource::Bundled {
+                    path: "mindslate.svg",
+                },
+                CacheOption::BySize,
+            )
+            .finish(),
+        );
+    }
     pub fn next(&mut self) {
         self.layer += 1
     }
@@ -229,14 +254,41 @@ impl Element for Surface {
                 ..
             } => {
                 let p = *position - origin;
-                self.canvas
+                let hit = self
+                    .canvas
                     .target(p)
                     .map(|i| self.canvas.targets[i].1.clone())
-                    .unwrap_or(Action::Click(p.x(), p.y(), modifiers.shift, *click_count))
+                    .unwrap_or(Action::Click(p.x(), p.y(), modifiers.shift, *click_count));
+                match hit {
+                    Action::Tab(i) if *click_count >= 2 => Action::RenameTab(i),
+                    Action::Resize(d, _) => Action::Resize(d, *click_count >= 2),
+                    other => other,
+                }
+            }
+            Event::RightMouseDown { position, .. } => {
+                let p = *position - origin;
+                let state = self.state.borrow();
+                let m = &state.layout;
+                if p.x() < m.x
+                    || p.x() >= m.end
+                    || p.y() < crate::app::TOP
+                    || p.y() >= m.bottom
+                    || matches!(state.panel, crate::app::Panel::Diff(_))
+                {
+                    return false;
+                }
+                Action::Context(p.x(), p.y())
+            }
+            Event::LeftMouseUp { .. } => {
+                let state = self.state.borrow();
+                if !state.panes.selecting && state.panes.dragging.is_none() {
+                    return false;
+                }
+                Action::Release
             }
             Event::LeftMouseDragged { position, .. } => {
                 let p = *position - origin;
-                Action::Click(p.x(), p.y(), true, 1)
+                Action::Drag(p.x(), p.y())
             }
             Event::MouseMoved {
                 position,
