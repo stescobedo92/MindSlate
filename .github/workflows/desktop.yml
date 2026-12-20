@@ -69,10 +69,43 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  verify:
+    name: Verify the release set
+    needs: desktop
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: mindslate-*
+          merge-multiple: true
+          path: dist
+      - name: Check archive names, contents and checksums
+        working-directory: dist
+        shell: bash
+        run: |
+          packages=(MindSlate-Windows-{x64,arm64}.zip MindSlate-Linux-{x64,arm64}.tar.gz MindSlate-macOS-{intel,arm64}.zip)
+          test "$(find . -type f | wc -l)" -eq "${#packages[@]}"
+          for package in "${packages[@]}"; do
+            test -s "$package"
+            case "$package" in
+              *-Windows-*) unzip -Z1 "$package" | grep -Fx "${package%.zip}/MindSlate.exe" ;;
+              *-Linux-*) tar -tzf "$package" | grep -Fx "${package%.tar.gz}/mindslate" ;;
+              *-macOS-*) unzip -Z1 "$package" | grep -Fx "MindSlate.app/Contents/MacOS/mindslate"
+                         unzip -Z1 "$package" | grep -Fx "MindSlate.app/Contents/Resources/MindSlate.icns" ;;
+            esac
+          done
+          sha256sum "${packages[@]}" > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mindslate-checksums
+          path: dist/SHA256SUMS
+          if-no-files-found: error
+
   publish:
     name: Publish tagged desktop packages
     if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
-    needs: desktop
+    needs: verify
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -83,9 +116,9 @@ jobs:
           merge-multiple: true
           path: dist
       - name: Publish six verified archives
+        working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          test "$(find dist -type f | wc -l)" -eq 6
-          sha256sum dist/* > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes dist/* SHA256SUMS
+          sha256sum --check SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes MindSlate-* SHA256SUMS

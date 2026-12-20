@@ -4,6 +4,7 @@
 <dict>
     <key>CFBundleIdentifier</key><string>io.github.stescobedo92.mindslate</string>
     <key>CFBundleName</key><string>MindSlate</string>
+    <key>CFBundleIconFile</key><string>MindSlate.icns</string>
     <key>CFBundleExecutable</key><string>mindslate</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>1</string>

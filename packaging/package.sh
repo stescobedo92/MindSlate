@@ -25,6 +25,10 @@ case "$PLATFORM" in
     cp target/release/mindslate "$app/MacOS/"
     cp packaging/Info.plist "$app/"
     cp "$icon" "$app/Resources/"
+    icons=(target/release/build/mindslate-*/out/MindSlate.iconset)
+    test -d "${icons[0]}"
+    iconutil -c icns "${icons[0]}" -o "$app/Resources/MindSlate.icns"
+    test -s "$app/Resources/MindSlate.icns"
     plutil -lint "$app/Info.plist"
     codesign --force --sign - MindSlate.app
     codesign --verify --deep --strict MindSlate.app
