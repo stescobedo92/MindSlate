@@ -33,6 +33,11 @@ impl Workbench {
         Ok(())
     }
     pub fn request(&mut self, cmd: Cmd, name: &str) -> Result<()> {
+        // A reused server may still have the previous tab attached between
+        // a tab switch and the next event-loop tick.
+        if !self.language.checked && (!self.catalog.scanning() || self.language.client.is_some()) {
+            self.start_language()?;
+        }
         if self.language.project_only {
             self.panel = Panel::Code;
             bail!("Open a source file to navigate symbols")
@@ -145,7 +150,6 @@ impl Workbench {
         {
             client.sync(&doc.text())?;
             self.language.synced = Some(doc.revision());
-            self.status = "Language server ready".into();
             changed = true;
         }
         if client.ready

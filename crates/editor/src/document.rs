@@ -178,6 +178,9 @@ impl Document {
         self.label = (!name.is_empty() && name != self.filename()).then(|| name.to_owned());
         Ok(())
     }
+    pub fn same_disk(&self, other: &Document) -> bool {
+        self.path == other.path && self.disk == other.disk
+    }
     pub fn dirty(&self) -> bool {
         self.saved != self.revision()
     }

@@ -137,6 +137,12 @@ impl Workbench {
         let key = k.key.to_lowercase();
         if p.local() {
             match key.as_str() {
+                "h" | "f" if (k.ctrl || k.cmd) && !k.shift => {
+                    p.mode = Mode::Command(if key == "h" { Cmd::Replace } else { Cmd::Find });
+                    p.second = false;
+                    p.select_all = true;
+                    return Ok(());
+                }
                 "z" if k.ctrl || k.cmd => {
                     if k.shift {
                         self.doc_mut().redo()
@@ -170,7 +176,7 @@ impl Workbench {
                 p.selected = 0
             }
             "a" if k.ctrl || k.cmd => {
-                p.input().clear();
+                p.select_all = true;
                 p.selected = 0
             }
             "v" if k.ctrl || k.cmd => {
@@ -238,6 +244,9 @@ impl Workbench {
                     .clone();
                 self.open(&item.path)?;
                 self.jump(item.row)
+            }
+            Mode::Command(cmd @ (GitClone | GitCommit | GitCreate | GitRename | GitOrigin)) => {
+                self.git_input(cmd, &p.query)?
             }
             Mode::Command(Goto) => self.jump(p.query.trim().parse::<usize>()?.saturating_sub(1)),
             Mode::Command(Rename) => {

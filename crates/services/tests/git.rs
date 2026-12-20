@@ -1,0 +1,134 @@
+//! Real Git repositories and a local bare remote. No network or user repo.
+use anyhow::Result;
+use slate_services::git::{Branch, Operation::*, Repository};
+use std::{fs, path::Path, process::Command};
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .current_dir(dunce::simplified(dir))
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+fn identity(root: &Path) {
+    git(root, &["config", "user.name", "MindSlate Test"]);
+    git(root, &["config", "user.email", "test@example.invalid"]);
+    git(root, &["config", "commit.gpgsign", "false"]);
+}
+
+#[test]
+fn repository_workflow_and_conflict_recovery() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let first = dir.path().join("first");
+    let remote = dir.path().join("remote.git");
+    let second = dir.path().join("second copy");
+    fs::create_dir(&first)?;
+    fs::create_dir(&remote)?;
+    git(&remote, &["init", "--bare", "--initial-branch=main"]);
+    Init.execute(&first)?;
+    identity(&first);
+    git(&first, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    let file = "test case.txt";
+    fs::write(first.join(file), "line 1\n")?;
+    assert!(Repository::read(&first, true)?.status.unborn);
+    Stage(Some(file.into())).execute(&first)?;
+    Unstage(None).execute(&first)?;
+    assert!(!Repository::read(&first, false)?.status.changes[0].staged());
+    Stage(None).execute(&first)?;
+    assert!(
+        Patch(file.into(), true)
+            .execute(&first)?
+            .contains("+line 1")
+    );
+    Commit("First change".into()).execute(&first)?;
+    let source = remote.to_str().unwrap().to_owned();
+    AddRemote(source.clone()).execute(&first)?;
+    Push.execute(&first)?;
+    Clone {
+        source,
+        destination: second.clone(),
+    }
+    .execute(dir.path())?;
+    identity(&second);
+    let r = Repository::read(&second, true)?;
+    assert_eq!(r.status.upstream, "origin/main");
+    assert_eq!(r.history[0].subject, "First change");
+    assert!(
+        Show(r.history[0].id.clone())
+            .execute(&second)?
+            .contains("line 1")
+    );
+    Create("trial".into()).execute(&first)?;
+    Rename("feature".into()).execute(&first)?;
+    fs::write(first.join(file), "feature\n")?;
+    Stage(None).execute(&first)?;
+    Commit("Feature".into()).execute(&first)?;
+    Push.execute(&first)?;
+    Switch(Branch {
+        name: "main".into(),
+        remote: false,
+    })
+    .execute(&first)?;
+    Merge("feature".into()).execute(&first)?;
+    Push.execute(&first)?;
+    Fetch.execute(&second)?;
+    assert_eq!(Repository::read(&second, true)?.status.behind, 1);
+    Pull.execute(&second)?;
+    assert_eq!(fs::read_to_string(second.join(file))?.trim(), "feature");
+    Switch(Branch {
+        name: "origin/feature".into(),
+        remote: true,
+    })
+    .execute(&second)?;
+    assert_eq!(Repository::read(&second, false)?.status.branch, "feature");
+    fs::write(second.join(file), "local\n")?;
+    Stash.execute(&second)?;
+    assert_eq!(Repository::read(&second, true)?.stashes.len(), 1);
+    assert!(StashPatch(0).execute(&second)?.contains("+local"));
+    ApplyStash(0).execute(&second)?;
+    DropStash(0).execute(&second)?;
+    Stage(None).execute(&second)?;
+    Commit("Local change".into()).execute(&second)?;
+    Switch(Branch {
+        name: "main".into(),
+        remote: false,
+    })
+    .execute(&second)?;
+    fs::write(second.join(file), "different\n")?;
+    Stage(None).execute(&second)?;
+    Commit("Independent change".into()).execute(&second)?;
+    let conflict = Merge("feature".into()).execute(&second).unwrap_err();
+    assert!(!conflict.to_string().trim().is_empty());
+    let r = Repository::read(&second, true)?;
+    assert!(r.merging && r.status.changes[0].conflict);
+    AbortMerge.execute(&second)?;
+    assert_eq!(fs::read_to_string(second.join(file))?.trim(), "different");
+    assert!(Repository::read(&second, true)?.status.changes.is_empty());
+
+    // A revert creates an inverse commit, leaving the old commit available
+    // to cherry-pick without resetting either checkout.
+    let commit = Repository::read(&second, true)?.history[0].id.clone();
+    Revert(commit.clone()).execute(&second)?;
+    assert_eq!(fs::read_to_string(second.join(file))?.trim(), "feature");
+    CherryPick(commit).execute(&second)?;
+    assert_eq!(fs::read_to_string(second.join(file))?.trim(), "different");
+    Create("temporary".into()).execute(&second)?;
+    Switch(Branch {
+        name: "main".into(),
+        remote: false,
+    })
+    .execute(&second)?;
+    Delete("temporary".into()).execute(&second)?;
+    assert!(
+        Repository::read(&second, true)?
+            .branches
+            .iter()
+            .all(|b| b.name != "temporary")
+    );
+    Ok(())
+}

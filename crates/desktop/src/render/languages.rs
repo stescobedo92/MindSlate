@@ -13,17 +13,27 @@ impl Workbench {
     ) {
         let target = self.server_target();
         let paused = self.session.lsp_paused;
-        self.button(
-            c,
-            [x + 10., y, w - 90., 28.],
-            if paused {
-                "Resume automatic LSP"
-            } else {
-                "Automatic LSP  ·  Pause"
-            },
-            Action::Run(Cmd::AutoLsp),
-            !paused,
-        );
+        if self.catalog.blocked {
+            c.label(
+                [x + 16., y + 6., w - 82.],
+                "LSP disabled by MINDSLATE_DISABLE_LSP",
+                self.fonts.ui,
+                12.,
+                p.orange,
+            );
+        } else {
+            self.button(
+                c,
+                [x + 10., y, w - 90., 28.],
+                if paused {
+                    "Resume automatic LSP"
+                } else {
+                    "Automatic LSP  ·  Pause"
+                },
+                Action::Run(Cmd::AutoLsp),
+                !paused,
+            );
+        }
         self.icon_button(
             c,
             [x + w - 68., y, 32., 28.],

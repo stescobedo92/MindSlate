@@ -9,6 +9,7 @@ impl Workbench {
         let title = match &self.panel {
             Panel::Preview(_) => "Markdown preview",
             Panel::List(title, _) => title,
+            Panel::Git => "Source Control",
             Panel::Code => "Language servers",
             Panel::Settings => "Project settings",
             Panel::Table(_) => "CSV table  ·  Click a cell to edit",
@@ -157,6 +158,7 @@ impl Workbench {
                     )
                 }
             }
+            Panel::Git => self.source_control(c, p, x, w, y, bottom),
             Panel::Code => self.language_list(c, p, x, w, y, bottom),
             Panel::Settings => {
                 for (i, cmd) in [

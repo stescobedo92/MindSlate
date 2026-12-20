@@ -79,7 +79,9 @@ impl Workbench {
     pub(super) fn popup(&self, c: &mut Canvas, p: Colors, prompt: &Prompt) {
         let m = &self.layout;
         let choices = self.choices(prompt);
-        let local = prompt.local();
+        if prompt.local() {
+            return self.find_bar(c, p, prompt);
+        }
         let title = match prompt.mode {
             Mode::Command(cmd) => cmd.info().1,
             Mode::Menu(_) | Mode::Context => return self.menu(c, p, prompt),
@@ -92,23 +94,11 @@ impl Workbench {
             .clamp(1, 11)
             .min(choices.len());
         let double = prompt.double();
-        let y = if local { TOP + 5. } else { 54. };
+        let y = 54.;
         let w = 610_f32.min(m.width - 24.);
-        let x = if local {
-            (m.width - w - 19.).max(5.)
-        } else {
-            (m.width - w) / 2.
-        };
-        let h = 117.
-            + n as f32 * 35.
-            + if double { 44. } else { 0. }
-            + if local {
-                109.
-            } else if search {
-                74.
-            } else {
-                0.
-            };
+        let x = (m.width - w) / 2.;
+        let h =
+            117. + n as f32 * 35. + if double { 44. } else { 0. } + if search { 74. } else { 0. };
         c.next();
         c.put(
             0.,
@@ -116,12 +106,7 @@ impl Workbench {
             m.width,
             m.height,
             warpui::elements::Rect::new()
-                .with_background_color(pathfinder_color::ColorU::new(
-                    3,
-                    10,
-                    17,
-                    if local { 0 } else { 110 },
-                ))
+                .with_background_color(pathfinder_color::ColorU::new(3, 10, 17, 110))
                 .finish(),
         );
         c.hit([0., 0., m.width, m.height], Action::Escape);
@@ -152,6 +137,12 @@ impl Workbench {
                 "Replace with…"
             } else if search {
                 "Find…"
+            } else if matches!(prompt.mode, Mode::Command(Cmd::GitClone | Cmd::GitOrigin)) {
+                "HTTPS, SSH or an absolute repository path"
+            } else if matches!(prompt.mode, Mode::Command(Cmd::GitCreate | Cmd::GitRename)) {
+                "Branch name"
+            } else if prompt.mode == Mode::Command(Cmd::GitCommit) {
+                "Commit message"
             } else if prompt.mode == Mode::TabName {
                 "Leave blank to use the file name"
             } else if matches!(prompt.mode, Mode::Cell(_, _)) {
@@ -219,101 +210,48 @@ impl Workbench {
                 Action::SavePattern,
                 false,
             );
-            if local {
-                use slate_editor::SearchAction::*;
-                let m = &prompt.matches;
-                let count = m.ranges.len();
-                let msg = m.error.clone().unwrap_or_else(|| {
-                    if count == 0 {
-                        "No matches".into()
-                    } else {
-                        format!("{} of {}", m.current + 1, count)
-                    }
-                });
-                c.label(
-                    [x + 19., top + 43., w - 316.],
-                    msg,
-                    self.fonts.ui,
-                    13.,
-                    if count == 0 { p.orange } else { p.accent },
-                );
-                let start = x + w - 261.;
-                self.control(
-                    c,
-                    [start, top, 118., 27.],
-                    "Previous",
-                    Some(ico::UP),
-                    Action::Search(Previous),
-                    false,
-                );
-                self.control(
-                    c,
-                    [start + 122., top, 120., 27.],
-                    "Next",
-                    Some(ico::DOWN),
-                    Action::Search(Next),
-                    false,
-                );
-                if double {
-                    self.button(
-                        c,
-                        [start, top + 37., 118., 30.],
-                        "Replace",
-                        Action::Search(Replace),
-                        true,
-                    );
-                    self.button(
-                        c,
-                        [start + 122., top + 37., 120., 30.],
-                        "Replace all",
-                        Action::Search(All),
-                        false,
-                    );
-                }
-            } else {
-                self.button(
-                    c,
-                    [x + w - 130., top, 114., 26.],
-                    if prompt.mode == Mode::Command(Cmd::Batch) {
-                        "Review edits"
-                    } else {
-                        "Run"
-                    },
-                    Action::Pick(0),
-                    true,
-                );
-                let (msg, fg) = match slate_editor::pattern(&prompt.query, self.regex, self.case) {
-                    Ok(re) => {
-                        let count = re.find_iter(&self.doc().text()).take(10001).count();
-                        let mut help = Vec::new();
-                        if self.regex {
-                            for (token, label) in [
-                                (r"\d", "digit"),
-                                (r"\s", "space"),
-                                ("+", "one or more"),
-                                ("*", "zero or more"),
-                                ("^", "line start"),
-                                ("$", "line end"),
-                                ("(", "group"),
-                                ("[", "character class"),
-                            ] {
-                                if prompt.query.contains(token) {
-                                    help.push(label)
-                                }
+            self.button(
+                c,
+                [x + w - 130., top, 114., 26.],
+                if prompt.mode == Mode::Command(Cmd::Batch) {
+                    "Review edits"
+                } else {
+                    "Run"
+                },
+                Action::Pick(0),
+                true,
+            );
+            let (msg, fg) = match slate_editor::pattern(&prompt.query, self.regex, self.case) {
+                Ok(re) => {
+                    let count = re.find_iter(&self.doc().text()).take(10001).count();
+                    let mut help = Vec::new();
+                    if self.regex {
+                        for (token, label) in [
+                            (r"\d", "digit"),
+                            (r"\s", "space"),
+                            ("+", "one or more"),
+                            ("*", "zero or more"),
+                            ("^", "line start"),
+                            ("$", "line end"),
+                            ("(", "group"),
+                            ("[", "character class"),
+                        ] {
+                            if prompt.query.contains(token) {
+                                help.push(label)
                             }
                         }
-                        (
-                            format!("{count} matches in tab    {}", help.join("  ·  ")),
-                            p.soft,
-                        )
                     }
-                    Err(e) => (
-                        e.to_string().lines().last().unwrap_or_default().into(),
-                        p.red,
-                    ),
-                };
-                c.label([x + 20., top + 36., w - 40.], msg, self.fonts.ui, 13., fg);
-            }
+                    (
+                        format!("{count} matches in tab    {}", help.join("  ·  ")),
+                        p.soft,
+                    )
+                }
+                Err(e) => (
+                    e.to_string().lines().last().unwrap_or_default().into(),
+                    p.red,
+                ),
+            };
+            c.label([x + 20., top + 36., w - 40.], msg, self.fonts.ui, 13., fg);
         }
         let selected = prompt.selected.min(choices.len().saturating_sub(1));
         let first = (selected + 1).saturating_sub(n);
@@ -341,12 +279,10 @@ impl Workbench {
         }
         let hint = if prompt.mode == Mode::TabName {
             "Tab label only     Enter   Rename     Esc   Cancel     Clear to reset"
+        } else if prompt.mode == Mode::Command(Cmd::GitClone) {
+            "Enter   Choose parent folder      Esc   Cancel"
         } else if prompt.mode == Mode::Command(Cmd::Extract) {
             "Use $.field, $.rows[0].field or /rows/0/field      Enter   Extract"
-        } else if local && double {
-            "F3   Next      Shift+F3   Previous      Enter in replacement   Replace      Ctrl+Alt+Enter   All"
-        } else if local {
-            "Enter   Next      Shift+Enter   Previous      Esc   Close"
         } else if double {
             "Tab   Switch field          Enter   Confirm          Esc   Cancel"
         } else {

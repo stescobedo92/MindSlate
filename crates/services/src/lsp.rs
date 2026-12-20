@@ -77,7 +77,8 @@ impl Client {
         let server = for_extension(ext).context("Unsupported language")?;
         let (language, program, args) = language(ext).context("Unsupported language")?;
         ensure!(
-            executable.is_absolute() && !executable.canonicalize()?.starts_with(root),
+            executable.is_absolute()
+                && !executable.canonicalize()?.starts_with(root.canonicalize()?),
             "Choose an installed server outside the project"
         );
         let uri = uri(path)?;

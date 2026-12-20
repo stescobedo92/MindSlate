@@ -1,9 +1,13 @@
 //! Desktop chrome and editor viewport composed from native WarpUI elements.
 mod explorer;
+mod find;
+mod git;
 mod languages;
 mod panels;
 mod popup;
 mod terminal;
+#[cfg(test)]
+mod tests;
 use crate::{
     app::*,
     canvas::{Action, Canvas, rgb},
@@ -78,7 +82,16 @@ impl Colors {
         }
     }
 }
+
 use crate::{icons as ico, panes::Divider};
+fn path_icon(path: &std::path::Path, p: Colors) -> (&'static str, u32) {
+    let suffix = path
+        .extension()
+        .or_else(|| path.file_name())
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    file_icon(suffix.trim_start_matches('.'), p)
+}
 fn file_icon(ext: &str, p: Colors) -> (&'static str, u32) {
     if let Some(s) = slate_services::lsp::for_extension(ext) {
         match s.id {
@@ -190,20 +203,34 @@ impl Workbench {
     }
     pub fn draw(&mut self, c: &mut Canvas, w: f32, h: f32) {
         let p = Colors::get(self.session.light);
-        let inspect = !matches!(self.panel, Panel::None | Panel::Diff(_));
-        let bounds = self
+        let search = self
+            .prompt
+            .as_ref()
+            .filter(|p| p.local())
+            .map(Prompt::double);
+        let editor_top = TOP + search.map_or(0., |double| if double { 90. } else { 50. });
+        let inspect = search.is_none() && !matches!(self.panel, Panel::None | Panel::Diff(_));
+        let mut bounds = self
             .panes
             .bounds(w, h, self.sidebar, inspect, self.show_term);
+        if search.is_some() {
+            if w - bounds.left < 546. {
+                bounds.left = 0.;
+            }
+            bounds.bottom = bounds.bottom.max((editor_top + 60.).min(h - 28.));
+        }
         let (x, end, bottom) = (bounds.left, bounds.right, bounds.bottom);
         let font = self.session.font_size as f32;
         let step = (font * 1.58).ceil();
         let cell = font * self.fonts.advance;
-        let resized = self.layout.width != w
+        let resized = self.layout.editor_top != editor_top
+            || self.layout.width != w
             || self.layout.height != h
             || self.layout.end != end
             || self.layout.x != x
             || self.layout.bottom != bottom;
         self.layout = Layout {
+            editor_top,
             width: w,
             height: h,
             end,
@@ -212,7 +239,7 @@ impl Workbench {
             x,
             cell,
             step,
-            rows: (((bottom - TOP) / step) as usize).max(1),
+            rows: (((bottom - editor_top) / step) as usize).max(1),
             cols: (((end - x - 78.) / cell) as usize).max(2),
         };
         if resized {
@@ -224,7 +251,9 @@ impl Workbench {
         if x > 0. {
             self.sidebar_view(c, p, bottom)
         }
-        if let Panel::Diff(diff) = &self.panel {
+        if let Panel::Diff(diff) = &self.panel
+            && search.is_none()
+        {
             self.diff_view(c, p, diff, bottom)
         } else {
             self.editor_view(c, p, end, bottom);
@@ -242,7 +271,7 @@ impl Workbench {
         if inspect {
             self.divider(c, p, [end, TOP, 1., bottom - TOP], Divider::Inspector);
         }
-        if matches!(self.panel, Panel::Diff(_)) {
+        if matches!(self.panel, Panel::Diff(_)) && search.is_none() {
             self.divider(
                 c,
                 p,
@@ -420,7 +449,12 @@ impl Workbench {
             if active {
                 c.rect(x, 81., 151., 2., p.accent)
             }
-            let (icon, color) = file_icon(&d.extension(), p);
+            let (icon, color) = path_icon(
+                d.path
+                    .as_deref()
+                    .unwrap_or_else(|| std::path::Path::new(d.title())),
+                p,
+            );
             c.icon(x + 10., 91., 17., icon, color);
             c.label(
                 [x + 34., 90., 91.],
@@ -458,25 +492,39 @@ impl Workbench {
             slate_editor::Encoding::Utf16Be => "UTF-16 BE",
         };
         let mut x = w;
-        for (label, width, cmd) in [
+        for (label, width, cmd, min_width) in [
             (
                 slate_services::lsp::for_extension(&d.extension())
                     .map_or_else(|| d.extension().to_uppercase(), |s| s.name.into()),
                 91.,
                 Cmd::ServerSetup,
+                500.,
             ),
-            (encoding.into(), 92., Cmd::Encoding),
-            (if d.crlf() { "CRLF" } else { "LF" }.into(), 57., Cmd::Eol),
+            (encoding.into(), 92., Cmd::Encoding, 820.),
+            (
+                if d.crlf() { "CRLF" } else { "LF" }.into(),
+                57.,
+                Cmd::Eol,
+                820.,
+            ),
             (
                 format!("Ln {}, Col {}", d.row() + 1, d.column() + 1),
                 132.,
                 Cmd::Goto,
+                640.,
             ),
-            (server, 159., Cmd::ServerSetup),
+            (server, 159., Cmd::ServerSetup, 0.),
         ] {
+            if w < min_width || x < width {
+                continue;
+            }
             x -= width;
             c.label([x, y + 6., width - 4.], label, self.fonts.ui, 12., p.soft);
             c.hit([x, y, width, 27.], Action::Run(cmd));
+        }
+        self.git_footer(c, p, &mut x, y);
+        if x < 48. {
+            return;
         }
         c.label(
             [13., y + 6., x - 22.],
@@ -507,7 +555,7 @@ impl Workbench {
         let mut highlighter = HighlightLines::new(syntax, theme);
         let selected = d.selection();
         for row in d.top..(d.top + m.rows).min(d.lines()) {
-            let y = TOP + (row - d.top) as f32 * m.step;
+            let y = m.editor_top + (row - d.top) as f32 * m.step;
             let active = row == d.row();
             if active {
                 c.rect(x, y, end - x, m.step, p.highlight)
@@ -622,12 +670,12 @@ impl Workbench {
             }
         }
         if d.lines() > m.rows {
-            let track = bottom - TOP;
+            let track = bottom - m.editor_top;
             let h = (track * m.rows as f32 / d.lines() as f32).max(16.);
             c.rounded(
                 [
                     end - 6.,
-                    TOP + (track - h) * d.top as f32 / d.lines() as f32,
+                    m.editor_top + (track - h) * d.top as f32 / d.lines() as f32,
                     4.,
                     h,
                 ],
@@ -637,7 +685,7 @@ impl Workbench {
         }
         if d.path.is_none() && d.is_empty() && end - x > 490. {
             let start = x + (end - x - 345.) / 2.;
-            let y = TOP + (bottom - TOP - 174.).max(0.) / 2.;
+            let y = m.editor_top + (bottom - m.editor_top - 174.).max(0.) / 2.;
             c.label(
                 [start, y, 336.],
                 "Start typing or open a file",

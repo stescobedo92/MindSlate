@@ -11,10 +11,12 @@ pub struct Catalog {
     pub tools: Tools,
     pub project: Option<(&'static Server, PathBuf)>,
     pub explicit: bool,
+    pub blocked: bool,
     pending: Option<mpsc::Receiver<Tools>>,
 }
 impl Catalog {
     pub fn refresh(&mut self) {
+        self.blocked = std::env::var_os("MINDSLATE_DISABLE_LSP").is_some();
         let (send, recv) = mpsc::channel();
         self.pending = Some(recv);
         thread::spawn(move || {
@@ -78,7 +80,9 @@ impl Workbench {
         })
     }
     pub fn enabled(&self, server: &Server) -> bool {
-        !self.session.lsp_paused && !self.session.disabled_languages.contains(server.id)
+        !self.catalog.blocked
+            && !self.session.lsp_paused
+            && !self.session.disabled_languages.contains(server.id)
     }
     pub fn toggle_server(&mut self, server: &Server) {
         if !self.session.disabled_languages.remove(server.id) {

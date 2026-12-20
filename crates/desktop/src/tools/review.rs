@@ -7,6 +7,7 @@ impl Workbench {
     pub fn panel_len(&self) -> usize {
         match &self.panel {
             Panel::List(_, rows) => rows.len(),
+            Panel::Git => self.source.len(),
             Panel::Code => slate_services::lsp::SERVERS.len(),
             Panel::Table(rows) => rows.len(),
             Panel::Complete(items) => items.len(),

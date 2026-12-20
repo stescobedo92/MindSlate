@@ -82,12 +82,7 @@ impl Workbench {
                 );
                 (if row.expanded { ico::OPEN } else { ico::FOLDER }, p.orange)
             } else {
-                file_icon(
-                    path.extension()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or_default(),
-                    p,
-                )
+                path_icon(path, p)
             };
             c.icon(left + 18., y + 5., 16., icon, color);
             c.label(

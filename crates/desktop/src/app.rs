@@ -45,6 +45,7 @@ pub enum Panel {
     Table(slate_formats::Table),
     Diff(Comparison),
     Settings,
+    Git,
     Code,
     Complete(Vec<serde_json::Value>),
 }
@@ -147,6 +148,7 @@ pub enum Job {
 }
 #[derive(Default)]
 pub struct Layout {
+    pub editor_top: f32,
     pub bottom: f32,
     pub end: f32,
     pub split: f32,
@@ -185,6 +187,7 @@ pub struct Workbench {
     pub catalog: crate::languages::Catalog,
     pub base: Option<String>,
     pub git_blocks: Vec<Block>,
+    pub source: crate::source_control::SourceControl,
     pub git_pending: Option<Receiver<Option<String>>>,
     pub plan: Batch,
     pub file: usize,
@@ -299,6 +302,7 @@ impl Workbench {
             catalog: Default::default(),
             base: None,
             git_blocks: vec![],
+            source: Default::default(),
             git_pending: None,
             plan: Batch::default(),
             file: 0,
@@ -404,6 +408,8 @@ impl Workbench {
         self.session = Session {
             light: self.session.light,
             font_size: self.session.font_size,
+            lsp_paused: self.session.lsp_paused,
+            disabled_languages: self.session.disabled_languages.clone(),
             ..Session::default()
         };
         self.index = Arc::default();
@@ -454,6 +460,10 @@ impl Workbench {
         self.term_focus = false;
         self.panel_top = 0;
         self.reset_language();
+        self.reload_head();
+        self.reveal();
+    }
+    pub fn reload_head(&mut self) {
         self.git_blocks.clear();
         self.base = None;
         self.git_pending = None;
@@ -521,6 +531,7 @@ impl Workbench {
             } else {
                 self.doc_mut().save(&path)?;
             }
+            self.git_refresh();
             self.status = format!("Saved {}", self.doc().title());
             if self.explorer.is_some() && path.starts_with(&self.session.root) {
                 let doc = &self.docs[self.active];
@@ -584,7 +595,7 @@ impl Workbench {
         }
     }
     pub fn tick(&mut self) -> bool {
-        let mut dirty = false;
+        let mut dirty = self.git_tick();
         if self
             .notice
             .as_ref()
@@ -793,6 +804,7 @@ impl Workbench {
                     self.open(&path)?;
                 }
             }
+            Action::Git(button) => self.git_action(button)?,
             Action::ToggleServer(i) => {
                 if let Some(s) = lsp::SERVERS.get(i) {
                     self.toggle_server(s);
@@ -920,14 +932,15 @@ impl Workbench {
             return;
         }
         self.term_focus = false;
-        if matches!(self.panel, Panel::Diff(_)) || x < self.layout.x || y < TOP {
+        if matches!(self.panel, Panel::Diff(_)) || x < self.layout.x || y < self.layout.editor_top {
             return;
         }
         let m = &self.layout;
-        if x > m.x + 68. + m.cols as f32 * m.cell || y > TOP + m.rows as f32 * m.step {
+        if x > m.x + 68. + m.cols as f32 * m.cell || y > m.editor_top + m.rows as f32 * m.step {
             return;
         }
-        let row = (((y - TOP) / m.step) as usize + self.doc().top).min(self.doc().lines() - 1);
+        let row =
+            (((y - m.editor_top) / m.step) as usize + self.doc().top).min(self.doc().lines() - 1);
         if x < m.x + 60. {
             self.mark(row);
             return;

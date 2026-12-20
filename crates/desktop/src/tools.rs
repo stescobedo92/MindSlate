@@ -300,6 +300,9 @@ impl Workbench {
             Template => self
                 .doc_mut()
                 .edit("# Title\n\n## Notes\n\n\n## Tasks\n\n- [ ] \n\n## Related\n\n[[Project]]\n"),
+            GitOpen | GitClone | GitInit | GitBranches | GitCreate | GitRename | GitMerge
+            | GitHistory | GitFetch | GitPull | GitPush | GitOrigin | GitStage | GitUnstage
+            | GitCommit | GitStashes | GitStash | GitAbort => self.git_command(cmd)?,
             Blame | History => {
                 let path = self.path()?;
                 let text = if cmd == Blame {
@@ -326,6 +329,10 @@ impl Workbench {
                 self.toggle_server(target.server);
             }
             AutoLsp => {
+                ensure!(
+                    !self.catalog.blocked,
+                    "LSP disabled by MINDSLATE_DISABLE_LSP"
+                );
                 self.session.lsp_paused = !self.session.lsp_paused;
                 self.reset_language();
                 self.panel = Panel::Code;

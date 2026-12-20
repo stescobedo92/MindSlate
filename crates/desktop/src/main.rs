@@ -7,6 +7,7 @@ mod icons;
 mod languages;
 mod panes;
 mod render;
+mod source_control;
 mod terminals;
 mod tools;
 use anyhow::{Result, bail};

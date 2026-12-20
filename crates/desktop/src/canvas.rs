@@ -50,6 +50,7 @@ pub enum Action {
     Apply,
     File(isize),
     ToggleServer(usize),
+    Git(crate::source_control::Control),
     TerminalFocus,
     TerminalTab(usize),
     Stop(usize),
