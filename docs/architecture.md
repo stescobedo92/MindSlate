@@ -42,7 +42,7 @@ Only the visible segment of each source row is drawn. Highlighting starts at the
 - A directory argument selects the root. For file arguments alone the first file's parent becomes the root. Without arguments the current working directory is used. Indexing skips filesystem roots.
 - A Ropey rope stores internal LF text. A snapshot shares the rope and retains the cursor, selection anchor, encoding, newline preference and revision. Undo retains up to 512 snapshots. The saved revision is tracked separately.
 - The document retains its original bytes for conflict detection. A save writes a temporary sibling, syncs it, checks the expected contents and replaces the destination. New files use no-clobber persistence. Concurrent changes between the final check and rename remain possible. Replacement can affect hard links, extended attributes or ACLs.
-- Per-project JSON lives under `%LOCALAPPDATA%/.mindslate` on Windows and `$HOME/.mindslate` elsewhere. The filename is derived from the canonical root. State includes absolute paths, tab labels, cursors, active tab, theme, font size, saved expressions and enabled language extensions. It can contain private paths and search terms. Closing the app or switching projects persists it.
+- Per-project JSON lives under `%LOCALAPPDATA%/.mindslate` on Windows and `$HOME/.mindslate` elsewhere. The filename is derived from the canonical root. State includes absolute paths, tab labels, cursors, active tab, theme, font size, saved expressions, disabled language IDs and the project language-server pause flag. It can contain private paths and search terms. Closing the app or switching projects persists it.
 - A saved document's label is independent of its path, encoding, language mode and edit history. An untitled tab can use a label extension as a hint for syntax highlighting. Closing the folder persists the session, disconnects its index and language client, and keeps open buffers and terminals. It clears project search results, replacement previews and batch undo.
 - Restoring a session reads saved documents from disk. Unsaved text, undo history, recordings and terminal output are transient.
 
@@ -53,6 +53,8 @@ The [explorer worker](../crates/editor/src/explorer.rs) lists only one directory
 A separate worker publishes sorted file paths first, then scans text for symbols and backlinks. Dropping the scan cancels further traversal. The background walker honors ignore rules including `.gitignore` outside Git repositories. It skips hidden entries and does not follow symbolic links. File names remain searchable when contents are skipped. Text scans use regular UTF-8 files without NUL bytes up to 4 MiB. Declaration patterns and wiki links are navigation hints. Changing workspace replaces worker receivers so late results cannot populate the new project.
 
 Project search rereads indexed files and shows up to 2,000 matching lines, one excerpt per line. Saving an indexed file updates its symbols and links. New files, changes to ignore rules and saves during a scan trigger a fresh walk. F5 refreshes both the expanded directories and the index. Patterns follow [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax). Look-around and pattern backreferences are unavailable. The dialog offers token hints and a live count. Capture expansion in replacements is available in regex mode.
+
+[Document search](../crates/editor/src/search.rs) caches ordered character ranges by query, flags and revision. Navigation moves the selection with wraparound. Visible highlights use a binary search into those ranges. A single regex replacement expands captures in the original document context. Literal replacement never expands dollar signs. Replace all creates one buffer edit. The [search bar](../crates/desktop/src/render/find.rs) reserves space above the viewport and reports a one-based position.
 
 ### Review and write boundaries
 
@@ -73,37 +75,53 @@ The Markdown pane derives preview rows from source lines and shares the editor's
 
 [Local navigation](../crates/desktop/src/tools/navigation.rs) uses the word at the cursor for declaration lookup and whole-word references. It checks the current buffer and uses the project index for other files. This can match comments or unrelated scopes. Completion also works from nearby words. Rename, diagnostics and signature help depend on a server.
 
-The Code menu requests confirmation before enabling an extension in the current workspace. Install the desired executable on the system path.
+The [server registry](../crates/services/src/lsp/registry.rs) maps file extensions, language IDs, project markers and executable names. [Language selection](../crates/desktop/src/languages.rs) gives a saved source file priority. With an empty tab in an explicitly opened folder, a marker near the root can initialize a server without opening a fictitious source file. Examples include `.csproj`, `.sln`, `Cargo.toml`, `tsconfig.json` and `go.mod`. A plain text document starts no server. Source icons use the same registry. Project and Git metadata use file names and suffixes.
 
-| Extension | Command |
+Click the status bar LSP label or **Code → Language servers**. A language row toggles automatic startup. The pause button applies to the project. Refresh repeats tool discovery and restarts the active client. The editor never downloads missing servers. Use the system PATH or put a standalone tool in `%LOCALAPPDATA%/.mindslate/tools` on Windows or `$HOME/.mindslate/tools` elsewhere.
+
+| Extensions | Program |
 | --- | --- |
+| `cs`, `csx` | `csharp-ls` with a compatible .NET SDK |
 | `rs` | `rust-analyzer` |
 | `go` | `gopls` |
-| `py` | `pyright-langserver --stdio` |
-| `js`, `jsx`, `ts`, `tsx` | `typescript-language-server --stdio` |
-| `php` | `intelephense --stdio` |
+| `py`, `pyi`, `pyw` | `pyright-langserver --stdio` |
+| `js`, `jsx`, `mjs`, `cjs`, `ts`, `tsx`, `mts`, `cts` | `typescript-language-server --stdio` |
+| `php`, `phtml` | `intelephense --stdio` |
+| `c`, `h`, `cpp`, `cc`, `cxx`, `hpp`, `hh`, `hxx` | `clangd` |
+| `json`, `jsonc` | `vscode-json-language-server --stdio` |
+| `yaml`, `yml` | `yaml-language-server --stdio` |
+| `html`, `htm` | `vscode-html-language-server --stdio` |
+| `css`, `less`, `scss` | `vscode-css-language-server --stdio` |
 
 Windows searches absolute PATH directories for a matching `.exe` or npm `.cmd` launcher. [Pyright](https://github.com/microsoft/pyright/blob/main/docs/installation.md), [TypeScript Language Server](https://github.com/typescript-language-server/typescript-language-server) and [Intelephense](https://intelephense.com/docs) require their own installations. Install TypeScript alongside the TypeScript server. Rust projects need the rust-analyzer component or a standalone executable matching the selected toolchain.
 
-The client starts for a saved document inside an enabled project. One request can wait for startup. It runs only if the cursor and document revision still match. It uses JSON-RPC over stdio, UTF-16 positions, full text synchronization, a 220 ms edit delay and a 32 MiB incoming message limit. Activating another tab replaces the client. Requests cover definition, references, completion, signature help and rename. Diagnostics use push notifications. Response IDs and revisions guard pending requests. Servers may require additional tooling, configuration or protocol extensions.
+For standalone files, the containing directory is the server root. A server executable inside the project is rejected. One request can wait for startup. It runs only if the cursor and document revision still match. It uses JSON-RPC over stdio, UTF-16 positions, full text synchronization, a 220 ms edit delay and a 32 MiB incoming message limit. Changing tabs within the same language and root reuses the client, closes the old document and opens the new one. Requests cover definition, references, completion, signature help and rename. Diagnostics use push notifications. Response IDs and revisions guard pending requests. Servers may require additional tooling, configuration or protocol extensions.
 
-Rename accepts local text edits under the root and opens batch review. Resource operations and server-driven automatic apply requests are disabled. A server can run project code independently. Enable it only in trusted projects.
+Rename accepts local text edits under the root and opens batch review. Resource operations and server-driven automatic apply requests are disabled. A server can run project code independently. Open only trusted projects with automatic startup. Set `MINDSLATE_DISABLE_LSP=1` in the process environment before launch to keep every server off, including for restored tabs.
 
 ### Git and processes
 
+[Source Control](../crates/desktop/src/source_control.rs) reads the active folder or file parent on a worker. The [Git adapter](../crates/services/src/git/repository.rs) calls Git directly using argument arrays and literal pathspecs. It parses NUL-delimited porcelain v2 status, tracking counts and unmerged paths. A lightweight refresh runs every 25 seconds. The open panel requests branches, remotes, the latest 100 commits and 100 stashes every ten seconds. Changes reflect the index and files on disk.
+
+Use a configured Git identity and credential helper. Terminal prompting is disabled. Clone accepts an absolute local repository directory, SSH or a credential-free HTTPS URL. Push can establish the first upstream on origin. Pull uses `--ff-only`. Merge uses Git's default strategy. Resolve conflicts in the affected files, save, stage and commit, or abort the merge. Use the terminal for advanced history editing and other Git operations outside the panel. Mutating operations can run the user's Git hooks.
+
+Before staging, committing or changing working files, the editor checks for unsaved buffers in the repository. After a worktree change, clean tabs reload and removed files become untitled buffers. The original contents of dirty tabs stay in memory. Switching projects discards stale worker responses.
+
 The editor reads the tracked file from HEAD, normalizes CRLF and computes margin blocks against the buffer after a short delay. Automatic gutter computation stops at two million characters. File history is limited to 40 commits. Attribution uses the working tree on disk.
 
-Each [terminal tab](../crates/desktop/src/terminals.rs) owns a `portable-pty` process, a `vt100` screen and 1,500 scrollback rows. The initial 110 columns and 10 rows adjust to the visible panel. The window polls background tabs even when minimized. Finished sessions retain their last screen. Closing a tab drops its process and output. On Windows the launcher passes a conventional drive path to CMD when the canonical path has a safe equivalent. ConPTY cursor requests can span reads. Each response is written as a single report. The UI presents plain screen contents. PowerShell, CMD and WSL require the corresponding executables. The default shell is Windows PowerShell on Windows and `/bin/sh` elsewhere.
+Each [terminal tab](../crates/desktop/src/terminals.rs) owns a `portable-pty` process, a `vt100` screen and 1,500 scrollback rows. The initial 110 columns and 10 rows adjust to the visible panel. The window polls background tabs even when minimized. Finished sessions retain their last screen. Closing a tab drops its process and output. On Windows the launcher passes a conventional drive path to CMD when the canonical path has a safe equivalent. ConPTY cursor requests can span reads. Each response is written as a single report. The [style decoder](../crates/services/src/terminal/style.rs) preserves cell columns, indexed and RGB color, inverse video and underline. The renderer measures its own terminal font, prefers supported Nerd Font families and uses simplified separators if glyphs are missing. PowerShell, CMD and WSL require the corresponding executables. Windows prefers `pwsh.exe` and falls back to `powershell.exe`. Other hosts default to `/bin/sh`. Interactive PowerShell loads the user's profile. Running a `.ps1` file uses `-NoProfile`. A missing Oh My Posh configuration file must be repaired in the shell profile.
 
 The runner requires saved files. It invokes Python, Node, Go, PHP, PowerShell, Bash or `cargo run` with arguments passed directly. TypeScript needs a compatible Node runtime. Rust runs from the enclosing Cargo project. Error links recognize common `path:line` and Python traceback forms. Navigation is restricted to files within the workspace.
 
 ## Verification and distribution
 
-Run the checks in the [README](../README.md#development-status). The default suite covers shortcut dispatch, Unicode navigation, diff alignment, persistence, ignored files, conflicting edits, conversion, Markdown, protocol framing and [lazy directory expansion and session labels](../crates/editor/tests/explorer.rs), and [parallel PTY processes](../crates/services/tests/terminal.rs). The [optional server tests](../crates/services/tests/server.rs) resolve definitions for six languages in temporary projects. The Go rename test applies and undoes changes across two files. Running all optional tests requires the servers above and their runtimes on PATH. Use the second command to run only the Go cases.
+Run the checks in the [README](../README.md#development-status). The default suite covers shortcut dispatch, Unicode navigation, diff alignment, persistence, ignored files, conflicting edits, conversion, Markdown, protocol framing and [lazy directory expansion and session labels](../crates/editor/tests/explorer.rs), and [parallel PTY processes](../crates/services/tests/terminal.rs). The [Git integration test](../crates/services/tests/git.rs) uses a temporary bare remote and two checkouts for clone, fetch, push, pull, branching, staging, commits, history, stash, merge conflicts, abort, revert and cherry-pick. The [optional server tests](../crates/services/tests/server.rs) resolve definitions for seven languages in temporary projects. The Go rename test applies and undoes changes across two files. Running all optional tests requires the servers above and their runtimes on PATH. Use the second command to run only the Go cases.
 
 ```sh
 cargo test --locked -p slate-services --test server -- --ignored
 cargo test --locked -p slate-services --test server -- --ignored go_
+# Windows with an existing PowerShell 7 profile using Oh My Posh
+cargo test --locked -p slate-services --test terminal -- --ignored
 actionlint .github/workflows/desktop.yml
 ```
 

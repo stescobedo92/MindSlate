@@ -6,7 +6,7 @@ A desktop editor for code, configuration files and local notes. MindSlate uses R
 
 [![Desktop builds](https://github.com/stescobedo92/MindSlate/actions/workflows/desktop.yml/badge.svg?branch=master)](https://github.com/stescobedo92/MindSlate/actions/workflows/desktop.yml) · [Screenshot tour](examples/README.md) · [Feature analysis](docs/notepad-analysis.md) · [Architecture](docs/architecture.md)
 
-![The expanded project tree, formatted routes and JSON outline in MindSlate](examples/screenshots/explorer-and-tree.png)
+![C# editing with the project tree, Git branch and language server status](examples/screenshots/language-servers.png)
 
 ## Try the editor
 
@@ -41,7 +41,8 @@ Press **Ctrl+Shift+P** and type part of a command name. Try `sort lines`, `remov
 | Save, save as or save all | Ctrl+S, Ctrl+Shift+S or Ctrl+Alt+S |
 | Find a file or a workspace symbol | Ctrl+P or Ctrl+T |
 | Find, next match or previous match | Ctrl+F, F3 or Shift+F3 |
-| Replace all matches in the current buffer | Ctrl+H |
+| Open Replace, replace the current match or replace all | Ctrl+H, Enter in the replacement field or Ctrl+Alt+Enter |
+| Open Source Control | Ctrl+Shift+G |
 | Search a folder or review replacements | Ctrl+Shift+F or Ctrl+Shift+H |
 | Jump to a line or toggle a bookmark | Ctrl+G or Ctrl+F2 |
 | Record or replay an editing macro | Ctrl+Shift+R or Ctrl+Shift+M |
@@ -53,6 +54,8 @@ Press **Ctrl+Shift+P** and type part of a command name. Try `sort lines`, `remov
 | Show or hide terminals, create a terminal, run a saved file | Ctrl+backtick, Ctrl+Shift+backtick, Ctrl+F5 |
 
 The [command registry](crates/desktop/src/commands.rs) lists every menu action and key binding.
+
+In the document search bar, **Enter** in the first field advances to the next match. **Shift+Enter** goes back. **Tab** switches fields. The buttons show the same actions and the counter wraps at both ends. **Ctrl+Z** undoes a replacement, including a complete Replace all operation. These commands only edit the buffer.
 
 ## Review changes before writing
 
@@ -66,9 +69,11 @@ The [command registry](crates/desktop/src/commands.rs) lists every menu action a
 ## Optional tools
 
 - **Data** includes JSON and XML trees, an editable CSV table, syntax checks and formatting for JSON, XML, YAML, CSV and SQL. Extract `$.editor.theme` or `/editor/theme` from the sample JSON. Conversions to YAML and CSV open a new buffer. Check the [format limitations](docs/architecture.md#structured-files) before saving.
-- **Git** uses Git on the system path to show changes relative to HEAD, line attribution and recent file history. Reverting a block edits the buffer.
-- **Code** offers local word completion, declaration lookup and whole-word reference search. For semantic tools, open a saved file in the project, check **Code → Language server settings**, install the indicated [language server](docs/architecture.md#language-servers) and choose **Enable language server**. Diagnostics, symbol rename and parameter hints require a server. The choice is stored locally for this project and extension.
-- **Run** opens each shell or saved script in its own terminal tab. The plus button starts a new shell. Minimize hides the panel and keeps its processes running. The close button ends one session and removes its output. Finished runs stay available until closed. Only run programs or enable language servers in projects you trust. These processes run with your account's access.
+- **Git** opens from the branch indicator in the status bar, **Git → Source Control** or **Ctrl+Shift+G**. Clone or initialize a repository, add an origin, fetch, pull, push, stage, unstage and commit. Use **Branches** to switch, create, rename, merge or delete a merged local branch. **History** shows patches, cherry-pick and revert. **Stashes** supports preview, apply and drop. Pull only fast-forwards. Inspect divergent histories before choosing a merge. Git must be available on PATH.
+- **Code → Language servers** and the LSP status button open the [server list](docs/architecture.md#language-servers). Installed servers start automatically for recognized files and projects. Disable an individual language, pause startup for the project or refresh the list after installing a tool. Source files, solutions and project files have distinct icons even when a server is missing. Local word completion and text navigation are available without a server.
+- **Run** opens each shell or saved script in its own terminal tab. Minimize keeps sessions running. Closing a tab ends the session. Windows prefers PowerShell 7 and loads the interactive profile. For Oh My Posh, configure that profile with an existing theme and install a supported Nerd Font such as FiraCode Nerd Font Mono. [Try the sample prompt](examples/ReadingList/Preview.ps1).
+
+Only run scripts and language servers in trusted projects. For untrusted input, set the environment variable `MINDSLATE_DISABLE_LSP=1` before launching the editor. This disables automatic server startup for that process.
 
 ## Development status
 

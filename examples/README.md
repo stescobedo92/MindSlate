@@ -6,7 +6,49 @@ These Windows captures use the native editor and [sample workspace](workspace). 
 cargo run --locked -p mindslate -- examples/workspace examples/workspace/Notebook.md examples/workspace/staging.json examples/workspace/production.json examples/workspace/main.go
 ```
 
+## MindSlate 0.1.2
+
+The following Windows captures show the [ReadingList](ReadingList) sample in a disposable Git repository. The feature branches and local changes exist only in that demonstration checkout.
+
+```sh
+cargo run --locked -p mindslate -- examples/ReadingList examples/ReadingList/Program.cs examples/ReadingList/Preview.ps1 examples/ReadingList/Catalog.cs
+```
+
+### Recognize a C# project
+
+Install `csharp-ls` and an appropriate .NET SDK. Open `Catalog.cs` and click the LSP label in the lower bar. The active language appears first. Compare the C# file icons with the project icon beside `ReadingList.csproj`. Use the refresh button to repeat discovery after installing a server.
+
+![C# ready and installed and missing executables in the language server list](screenshots/language-servers.png)
+
+### Navigate and replace matches
+
+With the cursor at the beginning of `Catalog.cs`, press **Ctrl+H**. Find `book`, turn on **Match case**, press **Tab** and enter `item`. Press **F3** four times. The search bar shows match five of ten and stays above the code.
+
+![Search bar showing the current match with Previous, Next, Replace and Replace all](screenshots/replace-navigation.png)
+
+Choose **Previous** and then **Replace**. The editor changes one occurrence and selects the next. Choose **Replace all** to change the other nine. Press **Ctrl+Z** twice to restore the original sample before testing other features.
+
+![One match replaced with nine remaining and an unsaved tab indicator](screenshots/replace-current.png)
+
+### Inspect changes and branches
+
+Click the branch name on the status bar or press **Ctrl+Shift+G**. The demonstration has a staged `Program.cs`, two edited files and an untracked note. Choose **Diff** to inspect a tracked file. Select **History** for commit patches or **Stashes** for saved work.
+
+![Staging controls for the four local changes and a highlighted status bar branch](screenshots/git-changes.png)
+
+Open **Branches** to inspect the checked out branch. Use **Switch** to change branches or **Merge** on the branch to bring into the current one. Merge requires confirmation.
+
+![Branch actions on a local feature branch with other branches available for merge](screenshots/git-branches.png)
+
+### Display a PowerShell prompt
+
+The sample requires PowerShell 7, Oh My Posh, an installed Nerd Font and a .NET SDK capable of building the .NET 10 sample. Run [Preview.ps1](ReadingList/Preview.ps1) with **Ctrl+F5**. It renders the [local theme](ReadingList/Slate.omp.json) around a real build without modifying any shell profile. Open an interactive PowerShell tab to see your own profile.
+
+![Oh My Posh colors, branch and folder glyphs around a successful build](screenshots/oh-my-posh.png)
+
 ## Changes in 0.1.1
+
+The images below record previous versions. The current language list and document search controls are shown above.
 
 ### Browse a folder and format compact JSON
 
@@ -37,7 +79,7 @@ Double-click a tab to select its current name. Try `runner` on `main.go`. The ex
 
 ### Try Code with the server off
 
-Place the cursor inside `pending` on line 15 of `main.go`. Use **Code → Find references**. The results show lines containing that word. **Code → Language server settings** identifies the server for semantic requests.
+Place the cursor inside `pending` on line 15 of `main.go`. Use **Code → Find references**. The results show lines containing that word. **Code → Language servers** identifies the server for semantic requests.
 
 ![Local references with the Go server off](screenshots/local-references.png)
 ![Language services for a saved Go file](screenshots/language-settings.png)
@@ -69,7 +111,7 @@ Press **Ctrl+P** to search paths, **Ctrl+T** to jump to a declaration and **Ctrl
 
 ## 3. Language server
 
-Install Go and `gopls`. In `main.go` enable the server in the Code menu, wait for it to become ready and press **Shift+F12** on `pending`. The two rows point to the declaration and call.
+Install Go and `gopls`. In `main.go` wait for the automatic server to become ready and press **Shift+F12** on `pending`. The two rows point to the declaration and call.
 
 ![Live Go reference results on lines 15 and 31](screenshots/go-references.png)
 
