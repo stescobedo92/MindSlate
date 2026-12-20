@@ -82,7 +82,7 @@ pub fn canonical(text: &str) -> Result<String> {
             attrs.sort();
             writeln!(
                 out,
-                "{}▾  {}{}  {}",
+                "{}+  {}{}  {}",
                 "    ".repeat(depth),
                 tag.namespace()
                     .map(|ns| format!("{{{ns}}}"))

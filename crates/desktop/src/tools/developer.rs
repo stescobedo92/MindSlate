@@ -1,0 +1,210 @@
+use crate::{app::*, commands::Cmd};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::Value;
+use slate_editor::Location;
+use slate_services::lsp;
+use warpui::keymap::Keystroke;
+
+impl Workbench {
+    pub fn term_key(&mut self, k: Keystroke) -> Result<()> {
+        let text = if (k.ctrl || k.cmd) && k.key.eq_ignore_ascii_case("v") {
+            self.clip()?.get_text()?
+        } else if k.ctrl && k.key.len() == 1 {
+            char::from(k.key.as_bytes()[0] & 31).to_string()
+        } else {
+            match k.key.as_str() {
+                "enter" => "\r",
+                "backspace" => "\x7f",
+                "tab" => "\t",
+                "up" => "\x1b[A",
+                "down" => "\x1b[B",
+                "right" => "\x1b[C",
+                "left" => "\x1b[D",
+                "home" => "\x1b[H",
+                "end" => "\x1b[F",
+                "delete" => "\x1b[3~",
+                _ => return Ok(()),
+            }
+            .into()
+        };
+        if let Some(t) = &mut self.term {
+            t.write(&text)?
+        }
+        Ok(())
+    }
+    pub fn request(&mut self, cmd: Cmd, name: &str) -> Result<()> {
+        let method = match cmd {
+            Cmd::References => "references",
+            Cmd::Definition => "definition",
+            Cmd::Rename => "rename",
+            Cmd::Complete => "completion",
+            Cmd::Signature => "signatureHelp",
+            _ => bail!("Unknown request"),
+        };
+        let d = self.doc();
+        if cmd == Cmd::Rename {
+            ensure!(!d.dirty(), "Save this file before renaming")
+        }
+        let row = d.row();
+        let col = d
+            .line(row)
+            .chars()
+            .take(d.column())
+            .map(char::len_utf16)
+            .sum();
+        let rev = d.revision();
+        let text = (self.language.synced != Some(rev)).then(|| d.text());
+        let client = self
+            .language
+            .client
+            .as_mut()
+            .context("Enable LSP in the Code menu")?;
+        if let Some(text) = text {
+            client.sync(&text)?;
+            self.language.synced = Some(rev)
+        }
+        let id = client.request(method, row, col, name)?;
+        self.language.pending = Some((id, cmd, rev));
+        self.status = format!("LSP · {method}…");
+        Ok(())
+    }
+    pub fn check_lsp(&mut self) -> Result<bool> {
+        let mut changed = false;
+        if !self.language.checked {
+            self.language.checked = true;
+            let ext = self.doc().extension();
+            if self.session.languages.contains(&ext)
+                && let Some(path) = &self.doc().path
+                && path.starts_with(&self.session.root)
+            {
+                let client = lsp::Client::start(&self.session.root, path, &ext)?;
+                self.language.client = Some(client);
+                self.status = "Starting language server…".into();
+                changed = true;
+            }
+        }
+        let Some(client) = self.language.client.as_mut() else {
+            return Ok(changed);
+        };
+        let events = client.poll()?;
+        let doc = &self.docs[self.active];
+        if client.ready
+            && self.language.synced != Some(doc.revision())
+            && self.language.changed.is_none()
+        {
+            client.sync(&doc.text())?;
+            self.language.synced = Some(doc.revision());
+            self.status = "Language server ready".into();
+            changed = true;
+        }
+        for event in events {
+            if event["method"] == "textDocument/publishDiagnostics" {
+                let params = &event["params"];
+                let client = self.language.client.as_ref().unwrap();
+                if params["uri"] != client.uri
+                    || params["version"]
+                        .as_i64()
+                        .is_some_and(|v| v != client.version)
+                {
+                    continue;
+                }
+                self.language.errors = params["diagnostics"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|d| Location {
+                        path: client.path.clone(),
+                        row: d["range"]["start"]["line"].as_u64().unwrap_or(0) as usize,
+                        label: d["message"].as_str().unwrap_or_default().to_owned(),
+                    })
+                    .collect();
+                if matches!(&self.panel,Panel::List(title,_) if title=="Diagnostics") {
+                    self.command(Cmd::Diagnostics)?
+                }
+                changed = true;
+            } else if let Some((id, cmd, revision)) = self.language.pending
+                && event["id"].as_u64() == Some(id)
+            {
+                self.language.pending = None;
+                if revision != self.doc().revision() {
+                    continue;
+                }
+                if let Some(message) = event["error"]["message"].as_str() {
+                    self.status = message.into();
+                } else if let Err(e) = self.answer(cmd, &event["result"]) {
+                    self.status = e.to_string();
+                }
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
+    fn answer(&mut self, cmd: Cmd, value: &Value) -> Result<()> {
+        self.panel_top = 0;
+        self.status = "LSP ready".into();
+        match cmd {
+            Cmd::Definition | Cmd::References => {
+                let items = if let Some(rows) = value.as_array() {
+                    rows.iter().filter_map(lsp::location).collect::<Vec<_>>()
+                } else {
+                    lsp::location(value).into_iter().collect()
+                };
+                let target = items.first().context("No locations")?;
+                if cmd == Cmd::Definition {
+                    self.open(&target.path)?;
+                    self.jump(target.row)
+                } else {
+                    self.panel = Panel::List("References".into(), items)
+                }
+            }
+            Cmd::Rename => {
+                ensure!(!self.doc().dirty(), "Source changed");
+                self.show_batch(lsp::rename(&self.session.root, value)?);
+            }
+            Cmd::Complete => {
+                let items = value
+                    .as_array()
+                    .or_else(|| value["items"].as_array())
+                    .context("No completions")?;
+                self.panel = Panel::Complete(items.iter().take(250).cloned().collect())
+            }
+            Cmd::Signature => {
+                let lines = value["signatures"]
+                    .as_array()
+                    .context("No signatures")?
+                    .iter()
+                    .filter_map(|s| s["label"].as_str().map(String::from))
+                    .collect();
+                self.info("Parameter hints", lines)
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    pub fn complete(&mut self, item: Value) -> Result<()> {
+        if item["textEdit"]["range"].is_object() {
+            let text = lsp::edit(&self.doc().text(), &[item["textEdit"].clone()])?;
+            self.doc_mut().replace(&text);
+        } else {
+            let label = item["insertText"]
+                .as_str()
+                .or_else(|| item["label"].as_str())
+                .context("No insertion text")?;
+            let doc = self.doc_mut();
+            let prefix = doc
+                .line(doc.row())
+                .chars()
+                .take(doc.column())
+                .collect::<String>();
+            let n = prefix
+                .chars()
+                .rev()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .count();
+            doc.go(doc.cursor() - n, true);
+            doc.edit(label)
+        }
+        self.panel = Panel::None;
+        Ok(())
+    }
+}

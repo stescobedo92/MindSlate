@@ -1,0 +1,18 @@
+{
+  "project": "Field notebook",
+  "environment": "production",
+  "editor": {
+    "fontSize": 16,
+    "theme": "dark",
+    "lineNumbers": true
+  },
+  "workspace": {
+    "index": true,
+    "maxFiles": 5000,
+    "languages": ["Go", "Rust"]
+  },
+  "sync": {
+    "enabled": false,
+    "interval": 120
+  }
+}

@@ -1,0 +1,116 @@
+//! The palette, menus and shortcuts share one command registry.
+use warpui::keymap::Keystroke;
+
+macro_rules! commands {
+    ($($id:ident, $group:literal, $title:literal, $keys:literal;)+)=>{
+        #[derive(Debug,Clone,Copy,PartialEq,Eq)]
+        pub enum Cmd{$($id,)+}
+        impl Cmd{
+            pub const ALL:&'static [Cmd]=&[$(Cmd::$id,)+];
+            pub fn info(self)->(&'static str,&'static str,&'static str){match self{$(Self::$id=>($group,$title,$keys),)+}}
+        }
+    }
+}
+commands! {
+    New,"File","New file","Ctrl+N";
+    Open,"File","Open file","Ctrl+O";
+    Folder,"File","Open folder","Ctrl+Shift+O";
+    Save,"File","Save","Ctrl+S";
+    SaveAs,"File","Save as","Ctrl+Shift+S";
+    SaveAll,"File","Save all","Ctrl+Alt+S";
+    Reload,"File","Reload from disk","";
+    Close,"File","Close tab","Ctrl+W";
+    NextTab,"File","Next tab","Ctrl+Tab";
+    PreviousTab,"File","Previous tab","Ctrl+Shift+Tab";
+    Undo,"Edit","Undo","Ctrl+Z";
+    Redo,"Edit","Redo","Ctrl+Y";
+    Copy,"Edit","Copy","Ctrl+C";
+    Cut,"Edit","Cut","Ctrl+X";
+    Paste,"Edit","Paste","Ctrl+V";
+    All,"Edit","Select all","Ctrl+A";
+    Duplicate,"Edit","Duplicate line","Ctrl+D";
+    DeleteLine,"Edit","Delete line","Ctrl+L";
+    Sort,"Edit","Sort lines","";
+    Unique,"Edit","Remove duplicate lines","";
+    Trim,"Edit","Trim trailing whitespace","";
+    Upper,"Edit","Uppercase","Ctrl+Shift+U";
+    Lower,"Edit","Lowercase","Ctrl+U";
+    Comment,"Edit","Toggle line comment","Ctrl+/";
+    Record,"Edit","Start or stop recording macro","Ctrl+Shift+R";
+    Play,"Edit","Play macro","Ctrl+Shift+M";
+    Palette,"Search","Command palette","Ctrl+Shift+P";
+    Files,"Search","Quick open file","Ctrl+P";
+    Symbols,"Search","Workspace symbols","Ctrl+T";
+    Find,"Search","Find in document","Ctrl+F";
+    Next,"Search","Find next","F3";
+    Prev,"Search","Find previous","Shift+F3";
+    Replace,"Search","Replace in document","Ctrl+H";
+    Project,"Search","Find in files","Ctrl+Shift+F";
+    Batch,"Search","Preview replacement in files","Ctrl+Shift+H";
+    UndoBatch,"Search","Undo last batch","";
+    Patterns,"Search","Saved regular expressions","";
+    Goto,"Search","Go to line","Ctrl+G";
+    Mark,"Search","Toggle bookmark","Ctrl+F2";
+    Bookmark,"Search","Next bookmark","F2";
+    Theme,"View","Switch light / dark theme","Ctrl+Shift+L";
+    Sidebar,"View","Toggle project sidebar","Ctrl+B";
+    Settings,"View","Open settings","Ctrl+,";
+    Refresh,"View","Rebuild workspace index","F5";
+    Bigger,"View","Zoom in","Ctrl+=";
+    Smaller,"View","Zoom out","Ctrl+-";
+    Compare,"View","Compare with previous tab","Alt+D";
+    Clipboard,"View","Compare with clipboard","";
+    Semantic,"View","Semantic JSON / XML comparison","";
+    Eol,"View","Switch LF / CRLF","";
+    Encoding,"View","Change text encoding","";
+    Format,"Data","Format JSON / XML / SQL / YAML / CSV","Ctrl+Shift+I";
+    Minify,"Data","Minify document","";
+    Validate,"Data","Validate syntax","";
+    Tree,"Data","JSON / XML tree","";
+    Table,"Data","Edit CSV table","";
+    Yaml,"Data","Convert JSON to YAML","";
+    Csv,"Data","Convert JSON to CSV","";
+    Extract,"Data","Extract JSON path","";
+    Markdown,"Notes","Markdown preview","Ctrl+Shift+V";
+    Headings,"Notes","Heading index","";
+    Backlinks,"Notes","Backlinks","";
+    Follow,"Notes","Follow wiki link","Ctrl+Enter";
+    Task,"Notes","Toggle task checkbox","";
+    Daily,"Notes","Open daily note","";
+    Template,"Notes","Insert note template","";
+    GitDiff,"Git","Compare with HEAD","";
+    Revert,"Git","Revert current change","";
+    Blame,"Git","Blame current line","";
+    History,"Git","File history","";
+    Lsp,"Code","Toggle LSP for this language","";
+    Diagnostics,"Code","Show diagnostics","";
+    Definition,"Code","Go to definition","F12";
+    References,"Code","Find references","Shift+F12";
+    Rename,"Code","Rename symbol","Ctrl+Shift+F2";
+    Complete,"Code","Completion suggestions","Ctrl+Space";
+    Signature,"Code","Parameter hints","Ctrl+Shift+Space";
+    Shell,"Run","Toggle terminal","Ctrl+`";
+    PowerShell,"Run","New PowerShell terminal","";
+    CommandPrompt,"Run","New CMD terminal","";
+    Wsl,"Run","New WSL terminal","";
+    RunFile,"Run","Run current file","Ctrl+F5";
+}
+pub fn shortcut(k: &Keystroke) -> Option<Cmd> {
+    let key = match k.key.as_str() {
+        " " => "Space",
+        "+" => "=",
+        "_" => "-",
+        s => s,
+    };
+    Cmd::ALL.iter().copied().find(|cmd| {
+        let binding = cmd.info().2;
+        !binding.is_empty()
+            && binding.contains("Ctrl+") == (k.ctrl || k.cmd)
+            && binding.contains("Alt+") == k.alt
+            && binding.contains("Shift+") == k.shift
+            && binding
+                .rsplit('+')
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case(key))
+    })
+}

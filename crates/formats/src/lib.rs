@@ -138,8 +138,8 @@ pub fn tree(text: &str, ext: &str) -> Result<Vec<String>> {
     }
     fn visit(value: &Value, key: &str, depth: usize, rows: &mut Vec<String>) {
         let title = match value {
-            Value::Object(m) => format!("▾  {key}  ·  {} fields", m.len()),
-            Value::Array(a) => format!("▾  {key}  ·  {} items", a.len()),
+            Value::Object(m) => format!("+  {key}  ·  {} fields", m.len()),
+            Value::Array(a) => format!("+  {key}  ·  {} items", a.len()),
             _ => format!("{key}    {value}"),
         };
         rows.push(format!("{}{title}", "    ".repeat(depth)));

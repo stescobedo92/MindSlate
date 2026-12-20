@@ -1,0 +1,271 @@
+use crate::{app::*, canvas::Action, commands::Cmd};
+use anyhow::{Context, Result, ensure};
+use slate_editor::{Encoding as Codec, fuzzy, pattern};
+use std::{sync::mpsc, thread};
+use warpui::keymap::Keystroke;
+
+pub struct Choice {
+    pub name: String,
+    pub hint: String,
+    pub index: usize,
+}
+impl Workbench {
+    pub fn choices(&self, p: &Prompt) -> Vec<Choice> {
+        use Cmd::*;
+        let mut choices = Vec::new();
+        let mut add = |index: usize, name: String, hint: String| {
+            if let Some(score) = fuzzy(&p.query, &name) {
+                choices.push((score, Choice { name, hint, index }))
+            }
+        };
+        match p.mode {
+            Mode::Menu(_) | Mode::Command(Palette) => {
+                for (i, cmd) in Cmd::ALL.iter().enumerate() {
+                    let (group, name, key) = cmd.info();
+                    if let Mode::Menu(g) = p.mode
+                        && g != group
+                    {
+                        continue;
+                    }
+                    add(
+                        i,
+                        name.into(),
+                        if key.is_empty() {
+                            group.into()
+                        } else {
+                            key.into()
+                        },
+                    )
+                }
+            }
+            Mode::Command(Files) => {
+                for (i, path) in self.index.files.iter().enumerate() {
+                    let rel = path.strip_prefix(&self.session.root).unwrap_or(path);
+                    add(i, rel.to_string_lossy().into_owned(), "File".into())
+                }
+            }
+            Mode::Command(Symbols) => {
+                for (i, s) in self.index.symbols.iter().enumerate() {
+                    add(
+                        i,
+                        s.label.clone(),
+                        format!(
+                            "{} · {}",
+                            s.path.file_name().unwrap_or_default().to_string_lossy(),
+                            s.row + 1
+                        ),
+                    )
+                }
+            }
+            Mode::Command(Patterns) => {
+                for (i, s) in self.session.patterns.iter().enumerate() {
+                    add(i, s.clone(), "Regex".into())
+                }
+            }
+            Mode::Encoding => {
+                for (i, s) in ["UTF-8", "UTF-8 BOM", "UTF-16 LE", "UTF-16 BE"]
+                    .iter()
+                    .enumerate()
+                {
+                    add(i, s.to_string(), "Encoding".into())
+                }
+            }
+            _ => {}
+        }
+        choices.sort_by_key(|c| c.0);
+        choices.into_iter().map(|(_, c)| c).collect()
+    }
+    pub fn prompt_key(&mut self, k: Keystroke) -> Result<()> {
+        let p = self.prompt.as_mut().unwrap();
+        let key = k.key.to_lowercase();
+        match key.as_str() {
+            "backspace" => {
+                if k.ctrl {
+                    p.input().clear()
+                } else {
+                    p.input().pop();
+                }
+                p.selected = 0
+            }
+            "a" if k.ctrl || k.cmd => {
+                p.input().clear();
+                p.selected = 0
+            }
+            "v" if k.ctrl || k.cmd => {
+                let s = self.clip()?.get_text()?;
+                self.prompt.as_mut().unwrap().input().push_str(&s)
+            }
+            "up" => p.selected = p.selected.saturating_sub(1),
+            "down" => p.selected += 1,
+            "tab" if p.double() => p.second = !p.second,
+            "r" if k.alt && p.search() => self.regex = !self.regex,
+            "c" if k.alt && p.search() => self.case = !self.case,
+            "enter" => self.submit(None)?,
+            _ => {}
+        }
+        Ok(())
+    }
+    pub fn submit(&mut self, picked: Option<usize>) -> Result<()> {
+        use Cmd::*;
+        let p = self.prompt.take().context("No open prompt")?;
+        let items = self.choices(&p);
+        let index = picked
+            .or_else(|| {
+                items
+                    .get(p.selected.min(items.len().saturating_sub(1)))
+                    .map(|c| c.index)
+            })
+            .unwrap_or(0);
+        if items.is_empty()
+            && matches!(
+                p.mode,
+                Mode::Menu(_)
+                    | Mode::Encoding
+                    | Mode::Command(Palette | Files | Symbols | Patterns)
+            )
+        {
+            self.prompt = Some(p);
+            anyhow::bail!("No results")
+        }
+        match p.mode {
+            Mode::Menu(_) | Mode::Command(Palette) => self.command(Cmd::ALL[index])?,
+            Mode::Command(Files) => self.open(&self.index.files[index].clone())?,
+            Mode::Command(Symbols) => {
+                let item = self.index.symbols[index].clone();
+                self.open(&item.path)?;
+                self.jump(item.row)
+            }
+            Mode::Command(Goto) => self.jump(p.query.trim().parse::<usize>()?.saturating_sub(1)),
+            Mode::Command(Rename) => {
+                ensure!(!p.query.trim().is_empty(), "Enter a new name");
+                self.request(Rename, &p.query)?
+            }
+            Mode::Command(Patterns) => {
+                self.query = self.session.patterns[index].clone();
+                self.regex = true;
+                self.command(Find)?
+            }
+            Mode::Command(Extract) => {
+                let s = slate_formats::extract(&self.doc().text(), &p.query)?;
+                self.info(&p.query, s.lines().map(String::from).collect());
+            }
+            Mode::Command(cmd) => {
+                self.query = p.query;
+                let re = pattern(&self.query, self.regex, self.case)?;
+                match cmd {
+                    Find => self.command(Next)?,
+                    Replace => {
+                        let s = self.doc().text();
+                        let replacement = if self.regex {
+                            re.replace_all(&s, p.replacement.as_str())
+                        } else {
+                            re.replace_all(&s, regex::NoExpand(&p.replacement))
+                        };
+                        ensure!(replacement != s, "No changes");
+                        self.doc_mut().replace(&replacement);
+                    }
+                    Project | Batch => {
+                        ensure!(self.scan.is_none(), "Waiting for the project index");
+                        let index = self.index.clone();
+                        let regex = self.regex;
+                        let (tx, rx) = mpsc::channel();
+                        self.job = Some(rx);
+                        self.status = "Searching workspace…".into();
+                        thread::spawn(move || {
+                            let result = if cmd == Project {
+                                Job::Search(index.search(&re))
+                            } else {
+                                Job::Preview(slate_editor::Batch::preview(
+                                    &index.files,
+                                    &re,
+                                    &p.replacement,
+                                    regex,
+                                ))
+                            };
+                            let _ = tx.send(result);
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            Mode::Cell(r, c) => {
+                if let Panel::Table(rows) = &mut self.panel {
+                    rows[r][c] = p.query;
+                    let text = slate_formats::write_table(rows)?;
+                    self.doc_mut().replace(&text)
+                }
+            }
+            Mode::Encoding => {
+                let enc = [Codec::Utf8, Codec::Utf8Bom, Codec::Utf16Le, Codec::Utf16Be][index];
+                let d = self.doc_mut();
+                d.set_format(enc, d.crlf())
+            }
+        }
+        Ok(())
+    }
+    pub fn tool_action(&mut self, action: Action) -> Result<()> {
+        match action {
+            Action::Pick(index) => self.submit(Some(index))?,
+            Action::Regex => self.regex = !self.regex,
+            Action::Case => self.case = !self.case,
+            Action::Field(second) => {
+                if let Some(p) = &mut self.prompt {
+                    p.second = second
+                }
+            }
+            Action::SavePattern => {
+                if let Some(p) = &self.prompt {
+                    pattern(&p.query, true, self.case)?;
+                    if !self.session.patterns.contains(&p.query) {
+                        self.session.patterns.push(p.query.clone())
+                    }
+                    self.status = "Pattern saved".into();
+                }
+            }
+            Action::Cell(r, c) => {
+                if let Panel::Table(rows) = &self.panel {
+                    let mut p = Prompt::new(Mode::Cell(r, c));
+                    p.query = rows[r][c].clone();
+                    self.prompt = Some(p);
+                }
+            }
+            Action::SelectRow(i) => match &self.panel {
+                Panel::List(_, items) => {
+                    let item = items[i].clone();
+                    if item.row != usize::MAX {
+                        if !item.path.as_os_str().is_empty()
+                            && Some(&item.path) != self.doc().path.as_ref()
+                        {
+                            self.open(&item.path)?
+                        }
+                        self.jump(item.row)
+                    }
+                }
+                Panel::Complete(items) => self.complete(items[i].clone())?,
+                _ => {}
+            },
+            Action::TerminalFocus => self.term_focus = true,
+            Action::TerminalLine(line) => {
+                self.term_focus = true;
+                if let Some(t) = &self.term
+                    && let Some((path, row)) = slate_services::terminal::source_location(&line)
+                {
+                    let target = t.root.join(path).canonicalize()?;
+                    ensure!(
+                        target.starts_with(&self.session.root),
+                        "Path outside project"
+                    );
+                    self.open(&target)?;
+                    self.jump(row);
+                }
+            }
+            Action::Stop => {
+                self.term = None;
+                self.show_term = false;
+                self.term_focus = false
+            }
+            other => self.review_action(other)?,
+        }
+        Ok(())
+    }
+}

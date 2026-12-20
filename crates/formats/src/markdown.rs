@@ -31,7 +31,7 @@ pub fn markdown(text: &str) -> Vec<PreviewLine> {
                     Event::TaskListMarker(done) => {
                         row.text.clear();
                         row.task = Some(done);
-                        row.text.push_str(if done { "☑  " } else { "☐  " })
+                        row.text.push_str(if done { "[x]  " } else { "[ ]  " })
                     }
                     Event::Rule => row.text.push_str("────────────────────────"),
                     _ => {}

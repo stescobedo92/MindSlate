@@ -1,0 +1,747 @@
+//! Per-window state. Background results are consumed only by the owning
+//! workbench. Reopening a folder drops its receivers and service handles.
+use crate::{
+    Editor,
+    canvas::{Action, Fonts},
+    commands::{Cmd, shortcut},
+};
+use anyhow::{Context, Result, ensure};
+use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult};
+use slate_editor::*;
+use slate_services::{git, lsp, terminal::Terminal};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver},
+    },
+    thread,
+    time::Instant,
+};
+use syntect::{highlighting::ThemeSet, parsing::SyntaxSet};
+use warpui::{SingletonEntity, ViewContext, fonts::Cache, keymap::Keystroke};
+
+#[derive(Default)]
+pub struct Language {
+    pub client: Option<lsp::Client>,
+    pub synced: Option<u64>,
+    pub pending: Option<(u64, Cmd, u64)>,
+    pub errors: Vec<Location>,
+    pub checked: bool,
+    pub changed: Option<Instant>,
+}
+
+#[derive(Default)]
+pub enum Panel {
+    #[default]
+    None,
+    List(String, Vec<Location>),
+    Preview(Vec<slate_formats::PreviewLine>),
+    Table(slate_formats::Table),
+    Diff(Comparison),
+    Settings,
+    Complete(Vec<serde_json::Value>),
+}
+#[derive(Clone, Copy)]
+pub enum Source {
+    Tab(usize),
+    Git,
+    Clipboard,
+    Semantic,
+    Batch,
+}
+pub struct Comparison {
+    pub left: String,
+    pub right: String,
+    pub label: String,
+    pub source: Source,
+    pub blocks: Vec<Block>,
+    pub current: usize,
+}
+impl Comparison {
+    pub fn new(left: String, right: String, label: String, source: Source) -> Self {
+        let blocks = blocks(&left, &right);
+        Self {
+            left,
+            right,
+            label,
+            source,
+            blocks,
+            current: 0,
+        }
+    }
+}
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mode {
+    Command(Cmd),
+    Menu(&'static str),
+    Cell(usize, usize),
+    Encoding,
+}
+pub struct Prompt {
+    pub mode: Mode,
+    pub query: String,
+    pub replacement: String,
+    pub second: bool,
+    pub selected: usize,
+}
+impl Prompt {
+    pub fn new(mode: Mode) -> Self {
+        Self {
+            mode,
+            query: String::new(),
+            replacement: String::new(),
+            second: false,
+            selected: 0,
+        }
+    }
+    pub fn input(&mut self) -> &mut String {
+        if self.second {
+            &mut self.replacement
+        } else {
+            &mut self.query
+        }
+    }
+    pub fn double(&self) -> bool {
+        matches!(self.mode, Mode::Command(Cmd::Replace | Cmd::Batch))
+    }
+    pub fn search(&self) -> bool {
+        matches!(
+            self.mode,
+            Mode::Command(Cmd::Find | Cmd::Replace | Cmd::Project | Cmd::Batch)
+        )
+    }
+}
+
+pub enum Job {
+    Search(Vec<Location>),
+    Preview(Result<Batch>),
+}
+#[derive(Default)]
+pub struct Layout {
+    pub width: f32,
+    pub height: f32,
+    pub x: f32,
+    pub cols: usize,
+    pub rows: usize,
+    pub step: f32,
+    pub cell: f32,
+}
+pub const TOP: f32 = 119.;
+pub struct Workbench {
+    pub fonts: Fonts,
+    pub layout: Layout,
+    pub hover: Option<usize>,
+    pub session: Session,
+    pub docs: Vec<Document>,
+    pub active: usize,
+    pub status: String,
+    pub index: Arc<Index>,
+    pub scan: Option<Receiver<Index>>,
+    pub job: Option<Receiver<Job>>,
+    pub sidebar: bool,
+    pub side_top: usize,
+    pub panel: Panel,
+    pub panel_top: usize,
+    pub prompt: Option<Prompt>,
+    pub term: Option<Terminal>,
+    pub show_term: bool,
+    pub term_focus: bool,
+    pub language: Language,
+    pub base: Option<String>,
+    pub git_blocks: Vec<Block>,
+    pub git_pending: Option<Receiver<Option<String>>>,
+    pub plan: Batch,
+    pub file: usize,
+    pub inverse: Option<Batch>,
+    pub query: String,
+    pub case: bool,
+    pub regex: bool,
+    pub recording: bool,
+    pub recorded: Vec<Action>,
+    pub clipboard: Option<arboard::Clipboard>,
+    pub syntax: SyntaxSet,
+    pub themes: ThemeSet,
+}
+impl Workbench {
+    pub fn new(ctx: &mut ViewContext<Editor>) -> Self {
+        let fonts = Cache::handle(ctx).update(ctx, |cache, _| {
+            let mut load = |names: &[&str]| {
+                names
+                    .iter()
+                    .find_map(|s| cache.get_or_load_system_font(s).ok())
+            };
+            let mono = load(&[
+                "Cascadia Mono",
+                "Consolas",
+                "Menlo",
+                "DejaVu Sans Mono",
+                "Liberation Mono",
+                "monospace",
+            ])
+            .expect("Missing monospace font");
+            let ui = load(&[
+                "Segoe UI",
+                "Helvetica Neue",
+                "DejaVu Sans",
+                "Liberation Sans",
+            ])
+            .unwrap_or(mono);
+            let bold = load(&["Segoe UI Semibold", "Helvetica Neue Medium"]).unwrap_or(ui);
+            let font = cache.select_font(mono, Default::default());
+            let advance = cache
+                .glyph_for_char(font, 'M', false)
+                .and_then(|(g, _)| cache.glyph_advance(font, 100., g).ok())
+                .map_or(0.6, |v| v.x() / 100.);
+            Fonts {
+                mono,
+                ui,
+                bold,
+                advance,
+            }
+        });
+        let args: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+        let root = args
+            .iter()
+            .find(|p| p.is_dir())
+            .cloned()
+            .or_else(|| {
+                args.first()?
+                    .canonicalize()
+                    .ok()?
+                    .parent()
+                    .map(Path::to_owned)
+            })
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+        let mut state = Self {
+            fonts,
+            layout: Layout::default(),
+            hover: None,
+            session: Session::default(),
+            docs: vec![Document::default()],
+            active: 0,
+            status: "Ready".into(),
+            index: Arc::default(),
+            scan: None,
+            job: None,
+            sidebar: true,
+            side_top: 0,
+            panel: Panel::None,
+            panel_top: 0,
+            prompt: None,
+            term: None,
+            show_term: false,
+            term_focus: false,
+            language: Language::default(),
+            base: None,
+            git_blocks: vec![],
+            git_pending: None,
+            plan: Batch::default(),
+            file: 0,
+            inverse: None,
+            query: String::new(),
+            case: false,
+            regex: false,
+            recording: false,
+            recorded: vec![],
+            clipboard: arboard::Clipboard::new().ok(),
+            syntax: SyntaxSet::load_defaults_newlines(),
+            themes: ThemeSet::load_defaults(),
+        };
+        state.workspace(&root);
+        for path in args.into_iter().filter(|p| !p.is_dir()) {
+            if let Err(e) = state.open(&path) {
+                state.status = format!("Open failed · {e}")
+            }
+        }
+        state
+    }
+    pub fn doc(&self) -> &Document {
+        &self.docs[self.active]
+    }
+    pub fn doc_mut(&mut self) -> &mut Document {
+        &mut self.docs[self.active]
+    }
+    pub fn ask(message: &str) -> bool {
+        MessageDialog::new()
+            .set_title("MindSlate")
+            .set_description(message)
+            .set_buttons(MessageButtons::YesNo)
+            .show()
+            == MessageDialogResult::Yes
+    }
+    pub fn can_close(&self) -> bool {
+        !self.docs.iter().any(Document::dirty) || Self::ask("Discard all unsaved changes?")
+    }
+    pub fn persist(&mut self) {
+        self.session.tabs = self
+            .docs
+            .iter()
+            .filter_map(|d| Some((d.path.clone()?, d.cursor())))
+            .collect();
+        self.session.active = self.docs[..self.active]
+            .iter()
+            .filter(|d| d.path.is_some())
+            .count();
+        if let Err(e) = self.session.persist() {
+            self.status = e.to_string()
+        }
+    }
+    pub fn workspace(&mut self, path: &Path) {
+        let Ok(root) = path.canonicalize() else {
+            return;
+        };
+        if !self.session.root.as_os_str().is_empty() {
+            if !self.can_close() {
+                return;
+            }
+            self.persist();
+        }
+        self.session = Session::load(&root);
+        self.session.font_size = self.session.font_size.clamp(11, 26);
+        self.docs = self
+            .session
+            .tabs
+            .iter()
+            .filter_map(|(path, pos)| {
+                let mut d = Document::open(path).ok()?;
+                d.go(*pos, false);
+                Some(d)
+            })
+            .collect();
+        if self.docs.is_empty() {
+            self.docs.push(Document::default());
+        }
+        self.term = None;
+        self.show_term = false;
+        self.term_focus = false;
+        self.job = None;
+        self.inverse = None;
+        self.plan = Batch::default();
+        self.index = Arc::default();
+        self.side_top = 0;
+        self.activate(self.session.active.min(self.docs.len() - 1));
+        self.rescan();
+    }
+    pub fn rescan(&mut self) {
+        let path = self.session.root.clone();
+        let (tx, rx) = mpsc::channel();
+        self.scan = Some(rx);
+        thread::spawn(move || {
+            let _ = tx.send(Index::scan(&path));
+        });
+    }
+    pub fn activate(&mut self, i: usize) {
+        self.active = i.min(self.docs.len() - 1);
+        self.panel = Panel::None;
+        self.prompt = None;
+        self.term_focus = false;
+        self.panel_top = 0;
+        self.language = Language::default();
+        self.git_blocks.clear();
+        self.base = None;
+        self.git_pending = None;
+        if let Some(path) = self.doc().path.clone() {
+            let (tx, rx) = mpsc::channel();
+            self.git_pending = Some(rx);
+            thread::spawn(move || {
+                let _ = tx.send(git::head(&path).ok());
+            });
+        }
+        self.reveal();
+    }
+    pub fn open(&mut self, path: &Path) -> Result<()> {
+        if path.is_dir() {
+            self.workspace(path);
+            return Ok(());
+        }
+        let canonical = path.canonicalize()?;
+        if let Some(i) = self
+            .docs
+            .iter()
+            .position(|d| d.path.as_ref() == Some(&canonical))
+        {
+            self.activate(i);
+        } else {
+            let doc = Document::open(&canonical)?;
+            if self.docs.len() == 1 && self.doc().path.is_none() && !self.doc().dirty() {
+                self.docs.clear()
+            }
+            self.docs.push(doc);
+            self.activate(self.docs.len() - 1);
+        }
+        Ok(())
+    }
+    pub fn save(&mut self, as_new: bool) -> Result<()> {
+        let mut path = self.doc().path.clone();
+        if as_new || path.is_none() {
+            path = FileDialog::new()
+                .set_directory(&self.session.root)
+                .set_file_name(self.doc().title())
+                .save_file();
+        }
+        if let Some(path) = path {
+            let path = path.canonicalize().unwrap_or(path);
+            if path.exists() && self.doc().path.as_ref() != Some(&path) {
+                ensure!(
+                    !self.docs.iter().any(|d| d.path.as_ref() == Some(&path)),
+                    "Destination already open"
+                );
+                let mut target = Document::open(&path)?;
+                target.replace(&self.doc().text());
+                target.set_format(self.doc().encoding(), self.doc().crlf());
+                target.save(&path)?;
+                self.docs[self.active] = target;
+            } else {
+                self.doc_mut().save(&path)?;
+            }
+            self.status = format!("Saved {}", self.doc().title());
+            self.rescan();
+            if self.language.client.as_ref().is_none_or(|c| c.path != path) {
+                self.activate(self.active)
+            }
+        }
+        Ok(())
+    }
+    pub fn close(&mut self, i: usize) {
+        if i >= self.docs.len()
+            || self.docs[i].dirty() && !Self::ask("Discard unsaved changes in this tab?")
+        {
+            return;
+        }
+        self.docs.remove(i);
+        if self.docs.is_empty() {
+            self.docs.push(Document::default())
+        }
+        self.activate(self.active.saturating_sub(usize::from(i < self.active)));
+    }
+    pub fn reveal(&mut self) {
+        let (rows, cols) = (self.layout.rows.max(1), self.layout.cols.max(2));
+        let doc = self.doc_mut();
+        doc.top = doc
+            .top
+            .clamp((doc.row() + 1).saturating_sub(rows), doc.row());
+        let col = doc.column();
+        doc.left = doc.left.clamp((col + 2).saturating_sub(cols), col);
+    }
+    pub fn jump(&mut self, row: usize) {
+        let d = self.doc_mut();
+        d.go(d.offset(row.min(d.lines() - 1), 0), false);
+        self.reveal();
+    }
+    pub fn changed(&mut self) {
+        self.language.changed = Some(Instant::now());
+        if matches!(self.panel, Panel::Preview(_)) {
+            self.panel = Panel::Preview(slate_formats::markdown(&self.doc().text()));
+        }
+        if matches!(self.panel, Panel::Table(_)) {
+            self.panel = slate_formats::table(&self.doc().text())
+                .map(Panel::Table)
+                .unwrap_or_default();
+        }
+    }
+    pub fn tick(&mut self) -> bool {
+        let mut dirty = false;
+        if let Some(index) = self.scan.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.index = Arc::new(index);
+            self.scan = None;
+            dirty = true;
+        }
+        if let Some(base) = self.git_pending.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.base = base;
+            self.git_pending = None;
+            self.refresh_gutter();
+            dirty = true;
+        }
+        if let Some(job) = self.job.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.job = None;
+            dirty = true;
+            match job {
+                Job::Search(hits) => {
+                    self.status = format!("{} matches", hits.len());
+                    self.panel = Panel::List("Search results".into(), hits);
+                    self.panel_top = 0;
+                }
+                Job::Preview(Ok(batch)) => self.show_batch(batch),
+                Job::Preview(Err(e)) => self.status = e.to_string(),
+            }
+        }
+        if let Some(t) = self.term.as_mut() {
+            dirty |= t.poll() && self.show_term
+        }
+        if self
+            .language
+            .changed
+            .is_some_and(|t| t.elapsed().as_millis() > 220)
+        {
+            self.refresh_gutter();
+            self.language.changed = None;
+            dirty = true;
+        }
+        match self.check_lsp() {
+            Ok(changed) => dirty |= changed,
+            Err(e) => {
+                self.status = format!("LSP · {e:#}");
+                self.language.client = None;
+                dirty = true;
+            }
+        }
+        dirty
+    }
+    fn refresh_gutter(&mut self) {
+        self.git_blocks = if let Some(base) = &self.base
+            && self.doc().len() < 2_000_000
+        {
+            blocks(base, &self.doc().text())
+        } else {
+            vec![]
+        };
+    }
+    pub fn clip(&mut self) -> Result<&mut arboard::Clipboard> {
+        self.clipboard.as_mut().context("Clipboard unavailable")
+    }
+    pub fn handle(&mut self, action: Action) -> Result<()> {
+        if let Action::Hover(h) = action {
+            self.hover = h;
+            return Ok(());
+        }
+        let before = (self.active, self.doc().revision());
+        let scroll = matches!(action, Action::Scroll(..));
+        if self.recording
+            && self.prompt.is_none()
+            && !self.term_focus
+            && let Action::Text(_) | Action::Key(_) = &action
+        {
+            let plain = match &action {
+                Action::Key(k) => {
+                    !k.ctrl
+                        && !k.alt
+                        && !k.cmd
+                        && matches!(
+                            k.key.as_str(),
+                            "up" | "down"
+                                | "left"
+                                | "right"
+                                | "enter"
+                                | "tab"
+                                | "backspace"
+                                | "delete"
+                                | "home"
+                                | "end"
+                        )
+                }
+                _ => true,
+            };
+            if plain && self.recorded.len() < 5000 {
+                self.recorded.push(action.clone());
+            }
+        }
+        match action {
+            Action::Run(cmd) => {
+                self.prompt = None;
+                self.term_focus = false;
+                self.command(cmd)?
+            }
+            Action::Key(k) => self.key(k)?,
+            Action::Text(s) => self.insert(&s)?,
+            Action::Drop(paths) => {
+                for path in paths {
+                    self.open(Path::new(&path))?
+                }
+            }
+            Action::Menu(group) => self.prompt = Some(Prompt::new(Mode::Menu(group))),
+            Action::Tab(i) => self.activate(i),
+            Action::Close(i) => self.close(i),
+            Action::Click(x, y, extend, count) => self.click(x, y, extend, count),
+            Action::Scroll(x, y, lines) => self.scroll(x, y, lines),
+            Action::Side(i) => {
+                if let Some(path) = self.index.files.get(i).cloned() {
+                    self.open(&path)?
+                }
+            }
+            Action::Jump(row) => self.jump(row),
+            Action::Task(row) => self.toggle_task(row),
+            Action::Dismiss => {
+                self.prompt = None;
+                self.panel = Panel::None;
+                self.term_focus = false;
+            }
+            Action::Escape => self.prompt = None,
+            a => self.tool_action(a)?,
+        }
+        if before.0 == self.active && before.1 != self.doc().revision() {
+            self.changed()
+        }
+        if !scroll {
+            self.reveal()
+        }
+        Ok(())
+    }
+
+    fn insert(&mut self, s: &str) -> Result<()> {
+        if let Some(p) = &mut self.prompt {
+            p.input().push_str(s);
+            p.selected = 0;
+        } else if self.term_focus {
+            if let Some(t) = &mut self.term {
+                t.write(s)?
+            }
+        } else if !matches!(self.panel, Panel::Diff(_)) {
+            self.doc_mut().edit(s);
+        }
+        Ok(())
+    }
+    fn key(&mut self, k: Keystroke) -> Result<()> {
+        if k.key == "escape" {
+            if self.prompt.take().is_none() {
+                if self.term_focus {
+                    self.term_focus = false
+                } else {
+                    self.panel = Panel::None
+                }
+            }
+            return Ok(());
+        }
+        let cmd = shortcut(&k);
+        if self.prompt.is_some() {
+            return self.prompt_key(k);
+        }
+        if self.term_focus && cmd != Some(Cmd::Shell) {
+            return self.term_key(k);
+        }
+        if let Some(cmd) = cmd {
+            return self.command(cmd);
+        }
+        if let Panel::Diff(_) = self.panel {
+            return match k.key.as_str() {
+                "down" => self.tool_action(Action::Hunk(1)),
+                "up" => self.tool_action(Action::Hunk(-1)),
+                _ => Ok(()),
+            };
+        }
+        let rows = self.layout.rows;
+        let d = self.doc_mut();
+        let (row, col, pos) = (d.row(), d.column(), d.cursor());
+        let target = match k.key.as_str() {
+            "left" => Some(pos.saturating_sub(1)),
+            "right" => Some(pos + 1),
+            "up" | "pageup" => Some(d.offset(
+                row.saturating_sub(if k.key == "up" { 1 } else { rows }),
+                col,
+            )),
+            "down" | "pagedown" => Some(d.offset(
+                (row + if k.key == "down" { 1 } else { rows }).min(d.lines() - 1),
+                col,
+            )),
+            "home" => Some(if k.ctrl { 0 } else { d.offset(row, 0) }),
+            "end" => Some(if k.ctrl {
+                d.len()
+            } else {
+                d.offset(row, usize::MAX)
+            }),
+            "backspace" | "delete" => {
+                d.delete(k.key == "backspace");
+                None
+            }
+            "enter" => {
+                let padding: String = d
+                    .line(row)
+                    .chars()
+                    .take(col)
+                    .take_while(|c| c.is_whitespace())
+                    .collect();
+                d.edit(&format!("\n{padding}"));
+                None
+            }
+            "tab" => {
+                d.edit("    ");
+                None
+            }
+            _ => None,
+        };
+        if let Some(target) = target {
+            d.go(target, k.shift)
+        }
+        Ok(())
+    }
+    fn click(&mut self, x: f32, y: f32, extend: bool, count: u32) {
+        if self.prompt.take().is_some() {
+            return;
+        }
+        self.term_focus = false;
+        if matches!(self.panel, Panel::Diff(_)) || x < self.layout.x || y < TOP {
+            return;
+        }
+        let m = &self.layout;
+        if x > m.x + 68. + m.cols as f32 * m.cell || y > TOP + m.rows as f32 * m.step {
+            return;
+        }
+        let row = (((y - TOP) / m.step) as usize + self.doc().top).min(self.doc().lines() - 1);
+        if x < m.x + 60. {
+            self.mark(row);
+            return;
+        }
+        let col = ((x - m.x - 66.) / m.cell).round() as usize + self.doc().left;
+        let line = self.doc().line(row);
+        let n = column_at(&line, col);
+        let doc = self.doc_mut();
+        doc.go(doc.offset(row, n), extend);
+        if count >= 3 {
+            doc.select(doc.offset(row, 0)..doc.offset(row + 1, 0))
+        } else if count == 2 {
+            let is_word = |c: &char| c.is_alphanumeric() || *c == '_';
+            let chars: Vec<_> = line.chars().collect();
+            let a = chars[..n].iter().rev().take_while(|c| is_word(c)).count();
+            let b = chars[n..].iter().take_while(|c| is_word(c)).count();
+            doc.select(doc.offset(row, n - a)..doc.offset(row, n + b));
+        }
+    }
+    fn scroll(&mut self, x: f32, y: f32, lines: isize) {
+        if let Some(p) = &mut self.prompt {
+            p.selected = p.selected.saturating_add_signed(lines);
+            return;
+        }
+        if self.show_term && y > self.layout.height - 245. {
+            if let Some(t) = &mut self.term {
+                t.scroll(-lines)
+            }
+        } else if x < self.layout.x {
+            self.side_top = self
+                .side_top
+                .saturating_add_signed(lines)
+                .min(self.index.files.len().saturating_sub(1))
+        } else if !matches!(self.panel, Panel::None | Panel::Preview(_))
+            && (matches!(self.panel, Panel::Diff(_))
+                || x > self.layout.x + 68. + self.layout.cols as f32 * self.layout.cell)
+        {
+            self.panel_top = self
+                .panel_top
+                .saturating_add_signed(lines)
+                .min(self.panel_len().saturating_sub(1))
+        } else {
+            let doc = self.doc_mut();
+            doc.top = doc.top.saturating_add_signed(lines).min(doc.lines() - 1);
+        }
+    }
+    pub fn mark(&mut self, row: usize) {
+        let marks = &mut self.doc_mut().bookmarks;
+        if !marks.remove(&row) {
+            marks.insert(row);
+        }
+    }
+}
+
+pub fn column_at(line: &str, cell: usize) -> usize {
+    let mut pos = 0;
+    for (i, c) in line.chars().enumerate() {
+        pos += if c == '\t' {
+            4
+        } else {
+            unicode_width::UnicodeWidthChar::width(c).unwrap_or(0)
+        };
+        if pos > cell {
+            return i;
+        }
+    }
+    line.chars().count()
+}
