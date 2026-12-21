@@ -754,7 +754,7 @@ impl Workbench {
         }
         let before = (self.active, self.doc().revision());
         let was_dirty = self.doc().dirty();
-        let scroll = matches!(action, Action::Scroll(..) | Action::Zoom(_));
+        let scroll = matches!(action, Action::Scroll(..));
         let suggest = !self.session.manual_completion
             && !self.recording
             && self.prompt.is_none()
@@ -903,7 +903,7 @@ impl Workbench {
                 self.suggest(false);
             }
         }
-        if !scroll {
+        if !scroll && self.wheel.anchor.is_none() {
             self.reveal()
         }
         Ok(())

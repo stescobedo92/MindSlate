@@ -97,6 +97,7 @@ mod tests {
         assert_eq!(Wheel::anchored_top(120, 240., 24., 30.), 122);
         assert_eq!(Wheel::anchored_top(122, 240., 30., 24.), 120);
         assert_eq!(Wheel::anchored_top(0, 200., 30., 18.), 0);
+        assert_eq!(Wheel::anchored_top(32, 0., 31., 24.), 32);
     }
 
     #[test]

@@ -188,9 +188,15 @@ impl Workbench {
                 self.prompt = Some(p);
             }
             Theme => self.session.light = !self.session.light,
-            Bigger => self.session.zoom(1),
-            Smaller => self.session.zoom(-1),
-            ResetZoom => self.session.font_size = slate_editor::Session::DEFAULT_FONT_SIZE,
+            Bigger | Smaller | ResetZoom => {
+                // With no wheel position, keep the first visible row in place.
+                self.wheel.anchor = Some(self.layout.editor_top);
+                if cmd == ResetZoom {
+                    self.session.font_size = slate_editor::Session::DEFAULT_FONT_SIZE;
+                } else {
+                    self.session.zoom(if cmd == Bigger { 1 } else { -1 });
+                }
+            }
             Settings => self.panel = Panel::Settings,
             Sidebar => self.sidebar = !self.sidebar,
             ResetPanels => self.panes = Default::default(),
