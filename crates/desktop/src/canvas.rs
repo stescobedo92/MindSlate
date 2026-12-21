@@ -17,6 +17,7 @@ use warpui::{
 
 #[derive(Debug, Clone)]
 pub enum Action {
+    Disabled,
     Quit,
     Maximize,
     Minimize,
@@ -42,6 +43,7 @@ pub enum Action {
     Search(slate_editor::SearchAction),
     Field(bool),
     SelectRow(usize),
+    Accept(usize),
     Cell(usize, usize),
     Jump(usize),
     Hunk(isize),

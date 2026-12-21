@@ -20,7 +20,6 @@ use std::{
     thread,
     time::Instant,
 };
-use syntect::{highlighting::ThemeSet, parsing::SyntaxSet};
 use warpui::{SingletonEntity, ViewContext, fonts::Cache, keymap::Keystroke};
 
 #[derive(Default)]
@@ -47,7 +46,6 @@ pub enum Panel {
     Settings,
     Git,
     Code,
-    Complete(Vec<serde_json::Value>),
 }
 #[derive(Clone, Copy)]
 pub enum Source {
@@ -180,9 +178,11 @@ pub struct Workbench {
     pub panel: Panel,
     pub panel_top: usize,
     pub prompt: Option<Prompt>,
+    pub runner: crate::run::Availability,
     pub terminals: Tabs,
     pub show_term: bool,
     pub term_focus: bool,
+    pub completion: Option<crate::completion::Completion>,
     pub language: Language,
     pub catalog: crate::languages::Catalog,
     pub base: Option<String>,
@@ -198,8 +198,7 @@ pub struct Workbench {
     pub recording: bool,
     pub recorded: Vec<Action>,
     pub clipboard: Option<arboard::Clipboard>,
-    pub syntax: SyntaxSet,
-    pub themes: ThemeSet,
+    pub syntax: crate::render::syntax::Syntax,
 }
 impl Workbench {
     pub fn new(ctx: &mut ViewContext<Editor>) -> Self {
@@ -295,9 +294,11 @@ impl Workbench {
             panel: Panel::None,
             panel_top: 0,
             prompt: None,
+            runner: Default::default(),
             terminals: Tabs::default(),
             show_term: false,
             term_focus: false,
+            completion: None,
             language: Language::default(),
             catalog: Default::default(),
             base: None,
@@ -313,8 +314,7 @@ impl Workbench {
             recording: false,
             recorded: vec![],
             clipboard: arboard::Clipboard::new().ok(),
-            syntax: SyntaxSet::load_defaults_newlines(),
-            themes: ThemeSet::load_defaults(),
+            syntax: Default::default(),
         };
         state.catalog.refresh();
         state.workspace(&root);
@@ -407,6 +407,8 @@ impl Workbench {
         self.catalog.project = None;
         self.session = Session {
             light: self.session.light,
+            scheme: self.session.scheme,
+            manual_completion: self.session.manual_completion,
             font_size: self.session.font_size,
             lsp_paused: self.session.lsp_paused,
             disabled_languages: self.session.disabled_languages.clone(),
@@ -455,6 +457,9 @@ impl Workbench {
     }
     pub fn activate(&mut self, i: usize) {
         self.active = i.min(self.docs.len() - 1);
+        self.completion = None;
+        self.syntax.invalidate();
+        self.runner = crate::run::Availability::check(self.doc());
         self.panel = Panel::None;
         self.prompt = None;
         self.term_focus = false;
@@ -544,6 +549,8 @@ impl Workbench {
             }
             if self.language.client.as_ref().is_none_or(|c| c.path != path) {
                 self.activate(self.active)
+            } else {
+                self.runner = crate::run::Availability::check(self.doc());
             }
         }
         Ok(())
@@ -582,9 +589,7 @@ impl Workbench {
             self.reset_language();
         }
         self.language.changed = Some(Instant::now());
-        if matches!(self.panel, Panel::Complete(_)) {
-            self.panel = Panel::None;
-        }
+        self.completion = None;
         if matches!(self.panel, Panel::Preview(_)) {
             self.panel = Panel::Preview(slate_formats::markdown(&self.doc().text()));
         }
@@ -596,6 +601,7 @@ impl Workbench {
     }
     pub fn tick(&mut self) -> bool {
         let mut dirty = self.git_tick();
+        dirty |= self.runner.poll();
         if self
             .notice
             .as_ref()
@@ -699,12 +705,24 @@ impl Workbench {
         self.clipboard.as_mut().context("Clipboard unavailable")
     }
     pub fn handle(&mut self, action: Action) -> Result<()> {
+        if matches!(action, Action::Disabled) {
+            return Ok(());
+        }
         if let Action::Hover(h) = action {
             self.hover = h;
             return Ok(());
         }
         let before = (self.active, self.doc().revision());
         let scroll = matches!(action, Action::Scroll(..));
+        let suggest = !self.session.manual_completion
+            && !self.recording
+            && self.prompt.is_none()
+            && !self.term_focus
+            && (matches!(&action, Action::Text(text) if text.chars().count() == 1)
+                || matches!(&action, Action::Key(k) if k.key == "backspace"));
+        if !matches!(action, Action::Key(_) | Action::Accept(_) | Action::Release) {
+            self.completion = None;
+        }
         if self.recording
             && self.prompt.is_none()
             && !self.term_focus
@@ -740,6 +758,7 @@ impl Workbench {
                 self.term_focus = false;
                 self.command(cmd)?
             }
+            Action::Accept(i) => self.accept_suggestion(i),
             Action::Key(k) => self.key(k)?,
             Action::Search(op) => self.search_action(op)?,
             Action::Text(s) => self.insert(&s)?,
@@ -828,7 +847,10 @@ impl Workbench {
             self.query.clone_from(&p.query);
         }
         if before.0 == self.active && before.1 != self.doc().revision() {
-            self.changed()
+            self.changed();
+            if suggest && !matches!(self.panel, Panel::Diff(_)) {
+                self.suggest(false);
+            }
         }
         if !scroll {
             self.reveal()
@@ -850,6 +872,31 @@ impl Workbench {
         Ok(())
     }
     fn key(&mut self, k: Keystroke) -> Result<()> {
+        if let Some(list) = &mut self.completion
+            && !list.items.is_empty()
+            && !k.ctrl
+            && !k.cmd
+            && !k.alt
+            && !k.shift
+        {
+            match k.key.as_str() {
+                "up" | "down" => {
+                    list.step(if k.key == "up" { -1 } else { 1 });
+                    return Ok(());
+                }
+                "enter" | "tab" => {
+                    let i = list.selected;
+                    self.accept_suggestion(i);
+                    return Ok(());
+                }
+                "escape" => {
+                    self.completion = None;
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        self.completion = None;
         if k.key == "escape" {
             if self.prompt.take().is_none() {
                 if self.term_focus {

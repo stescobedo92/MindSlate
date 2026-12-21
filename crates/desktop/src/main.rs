@@ -3,14 +3,17 @@
 mod app;
 mod canvas;
 mod commands;
+mod completion;
 mod icons;
 mod languages;
 #[cfg(test)]
 mod lifecycle_tests;
 mod panes;
 mod render;
+mod run;
 mod source_control;
 mod terminals;
+mod themes;
 mod tools;
 use anyhow::{Result, bail};
 use app::Workbench;

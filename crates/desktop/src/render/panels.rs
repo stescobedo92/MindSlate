@@ -13,7 +13,6 @@ impl Workbench {
             Panel::Code => "Language servers",
             Panel::Settings => "Project settings",
             Panel::Table(_) => "CSV table  ·  Click a cell to edit",
-            Panel::Complete(_) => "Completion suggestions",
             _ => return,
         };
         c.label(
@@ -147,21 +146,11 @@ impl Workbench {
                     }
                 }
             }
-            Panel::Complete(items) => {
-                for (i, item) in items.iter().enumerate().skip(self.panel_top).take(n) {
-                    self.button(
-                        c,
-                        [x + 8., y + (i - self.panel_top) as f32 * 28., w - 16., 27.],
-                        item["label"].as_str().unwrap_or(""),
-                        Action::SelectRow(i),
-                        false,
-                    )
-                }
-            }
             Panel::Git => self.source_control(c, p, x, w, y, bottom),
             Panel::Code => self.language_list(c, p, x, w, y, bottom),
             Panel::Settings => {
                 for (i, cmd) in [
+                    Cmd::ColorTheme,
                     Cmd::Theme,
                     Cmd::Bigger,
                     Cmd::Smaller,

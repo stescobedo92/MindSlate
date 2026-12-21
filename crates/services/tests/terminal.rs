@@ -37,6 +37,37 @@ use std::{
 };
 
 #[test]
+fn run_preflight_rejects_non_executable_documents_and_missing_files() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    for file in [
+        "Demo.slnx",
+        "Demo.csproj",
+        "names.json",
+        "README.md",
+        "test.txt",
+        "types.d.ts",
+        "main_test.go",
+        "archive.py.txt",
+    ] {
+        let path = dir.path().join(file);
+        std::fs::write(&path, "")?;
+        assert!(!Terminal::supports(&path));
+        assert!(Terminal::check_runner(&path).is_err());
+        assert!(Terminal::run(&path).is_err());
+    }
+    let library = dir.path().join("helpers.go");
+    std::fs::write(&library, "package helpers\n")?;
+    assert_eq!(
+        Terminal::check_runner(&library),
+        Err("Go requires an executable main package")
+    );
+    let missing = dir.path().join("deleted.PY");
+    assert!(Terminal::supports(&missing));
+    assert!(Terminal::check_runner(&missing).is_err());
+    Ok(())
+}
+
+#[test]
 fn real_pty_starts_and_exits() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("demo workspace");

@@ -54,6 +54,7 @@ commands! {
     Goto,"Search","Go to line","Ctrl+G";
     Mark,"Search","Toggle bookmark","Ctrl+F2";
     Bookmark,"Search","Next bookmark","F2";
+    ColorTheme,"View","Editor color theme","Ctrl+Alt+T";
     Theme,"View","Switch light / dark theme","Ctrl+Shift+L";
     Sidebar,"View","Toggle project sidebar","Ctrl+B";
     Settings,"View","Open settings","Ctrl+,";
@@ -112,6 +113,7 @@ commands! {
     Definition,"Code","Go to definition","F12";
     References,"Code","Find references","Shift+F12";
     Rename,"Code","Rename symbol","Ctrl+Shift+F2";
+    AutoComplete,"Code","Toggle automatic suggestions","";
     Complete,"Code","Completion suggestions","Ctrl+Space";
     Signature,"Code","Parameter hints","Ctrl+Shift+Space";
     Shell,"Run","Toggle terminal","Ctrl+`";

@@ -21,6 +21,9 @@ impl Workbench {
         match p.mode {
             Mode::Menu(_) | Mode::Context | Mode::Command(Palette) => {
                 for (i, cmd) in Cmd::ALL.iter().enumerate() {
+                    if *cmd == RunFile && self.run_disabled().is_some() {
+                        continue;
+                    }
                     let (group, name, key) = cmd.info();
                     if p.mode == Mode::Context
                         && !matches!(
@@ -46,6 +49,13 @@ impl Workbench {
                         i,
                         if *cmd == AutoLsp && self.session.lsp_paused {
                             "Resume automatic language servers".into()
+                        } else if *cmd == AutoComplete {
+                            if self.session.manual_completion {
+                                "Enable automatic suggestions"
+                            } else {
+                                "Disable automatic suggestions"
+                            }
+                            .into()
                         } else if *cmd == Lsp
                             && let Some(t) = self.server_target()
                         {
@@ -67,6 +77,16 @@ impl Workbench {
                             key.into()
                         },
                     )
+                }
+            }
+            Mode::Command(ColorTheme) => {
+                for (i, &(scheme, light, name)) in crate::themes::PRESETS.iter().enumerate() {
+                    let hint = if self.session.scheme == scheme && self.session.light == light {
+                        "Current"
+                    } else {
+                        ""
+                    };
+                    add(i, name.into(), hint.into());
                 }
             }
             Mode::Command(Files) => {
@@ -213,7 +233,7 @@ impl Workbench {
                 Mode::Menu(_)
                     | Mode::Context
                     | Mode::Encoding
-                    | Mode::Command(Palette | Files | Symbols | Patterns)
+                    | Mode::Command(Palette | Files | Symbols | Patterns | ColorTheme)
             )
         {
             self.prompt = Some(p);
@@ -226,6 +246,13 @@ impl Workbench {
             }
             Mode::Menu(_) | Mode::Context | Mode::Command(Palette) => {
                 self.command(*Cmd::ALL.get(index).context("Command changed")?)?
+            }
+            Mode::Command(ColorTheme) => {
+                let &(scheme, light, name) =
+                    crate::themes::PRESETS.get(index).context("Unknown theme")?;
+                self.session.scheme = scheme;
+                self.session.light = light;
+                self.status = format!("Color theme · {name}");
             }
             Mode::Command(Files) => self.open(
                 &self
@@ -351,8 +378,8 @@ impl Workbench {
                     self.prompt = Some(p);
                 }
             }
-            Action::SelectRow(i) => match &self.panel {
-                Panel::List(_, items) => {
+            Action::SelectRow(i) => {
+                if let Panel::List(_, items) = &self.panel {
                     let item = items.get(i).context("Results changed")?.clone();
                     if item.row != usize::MAX {
                         if !item.path.as_os_str().is_empty()
@@ -363,11 +390,7 @@ impl Workbench {
                         self.jump(item.row)
                     }
                 }
-                Panel::Complete(items) => {
-                    self.complete(items.get(i).context("Suggestions changed")?.clone())?
-                }
-                _ => {}
-            },
+            }
             Action::TerminalFocus => self.term_focus = true,
             Action::TerminalLine(line) => {
                 self.term_focus = true;

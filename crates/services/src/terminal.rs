@@ -1,5 +1,6 @@
+mod runner;
 mod style;
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use regex::Regex;
 use std::{
@@ -91,27 +92,6 @@ impl Terminal {
             ended: false,
             query_bytes: 0,
         })
-    }
-    pub fn run(path: &Path) -> Result<Self> {
-        let root = path.parent().context("No working directory")?;
-        let file = dunce::simplified(path)
-            .to_str()
-            .context("Invalid file name")?;
-        let shell = Self::powershell();
-        let (program, args) = match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
-            "py" => (if cfg!(windows) { "python" } else { "python3" }, vec![file]),
-            "js" | "mjs" | "cjs" | "ts" => ("node", vec![file]),
-            "go" => ("go", vec!["run", file]),
-            "php" => ("php", vec![file]),
-            "ps1" => (
-                shell.to_str().context("Invalid PowerShell path")?,
-                vec!["-NoProfile", "-File", file],
-            ),
-            "sh" => ("bash", vec![file]),
-            "rs" => ("cargo", vec!["run"]),
-            _ => bail!("No runner for this extension"),
-        };
-        Self::start(root, program, &args)
     }
     pub fn poll(&mut self) -> bool {
         let mut changed = false;

@@ -156,6 +156,18 @@ pub fn fuzzy(query: &str, candidate: &str) -> Option<usize> {
 }
 
 /// Per-user state never comes from a checked-in project file.
+/// A family has a light and dark variant. Older sessions only stored `light`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ColorScheme {
+    Darcula,
+    VsCode,
+    VisualStudio,
+    #[default]
+    #[serde(other)]
+    MindSlate,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Session {
@@ -164,6 +176,8 @@ pub struct Session {
     pub labels: BTreeMap<PathBuf, String>,
     pub active: usize,
     pub light: bool,
+    pub scheme: ColorScheme,
+    pub manual_completion: bool,
     pub patterns: Vec<String>,
     pub disabled_languages: BTreeSet<String>,
     pub lsp_paused: bool,
@@ -205,6 +219,22 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn color_and_completion_settings_preserve_legacy_sessions() {
+        let old: Session = serde_json::from_str(r#"{"light":true}"#).unwrap();
+        assert!(old.light && !old.manual_completion);
+        assert_eq!(old.scheme, ColorScheme::MindSlate);
+        let session = Session {
+            scheme: ColorScheme::VsCode,
+            manual_completion: true,
+            ..old
+        };
+        let restored: Session =
+            serde_json::from_slice(&serde_json::to_vec(&session).unwrap()).unwrap();
+        assert!(restored.light && restored.manual_completion);
+        assert_eq!(restored.scheme, ColorScheme::VsCode);
+    }
+
     #[test]
     fn ordered_subsequence() {
         assert!(fuzzy("jsn", "Json") < fuzzy("jsn", "logs.json"));

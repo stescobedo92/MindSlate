@@ -13,6 +13,13 @@ use std::{collections::HashSet, path::PathBuf};
 impl Workbench {
     pub fn command(&mut self, cmd: Cmd) -> Result<()> {
         use Cmd::*;
+        if cmd == RunFile
+            && let Some(reason) = self.run_disabled()
+        {
+            self.report(reason);
+            return Ok(());
+        }
+        self.completion = None;
         self.prompt = None;
         self.term_focus = false;
         self.notice = None;
@@ -22,6 +29,7 @@ impl Workbench {
                 cmd,
                 Sidebar
                     | ResetPanels
+                    | ColorTheme
                     | Theme
                     | Bigger
                     | Smaller
@@ -168,13 +176,26 @@ impl Workbench {
                     .context("No bookmarks")?;
                 self.jump(row)
             }
+            ColorTheme => {
+                let mut p = Prompt::new(Mode::Command(cmd));
+                p.selected = crate::themes::PRESETS
+                    .iter()
+                    .position(|&(scheme, light, _)| {
+                        scheme == self.session.scheme && light == self.session.light
+                    })
+                    .unwrap_or_default();
+                self.prompt = Some(p);
+            }
             Theme => self.session.light = !self.session.light,
             Bigger => self.session.font_size = (self.session.font_size + 1).min(26),
             Smaller => self.session.font_size = (self.session.font_size - 1).max(11),
             Settings => self.panel = Panel::Settings,
             Sidebar => self.sidebar = !self.sidebar,
             ResetPanels => self.panes = Default::default(),
-            Refresh => self.rescan(),
+            Refresh => {
+                self.runner = crate::run::Availability::check(self.doc());
+                self.rescan();
+            }
             Compare | Clipboard | GitDiff | Semantic | Revert => self.compare(cmd)?,
             Eol => {
                 let d = self.doc_mut();
@@ -346,7 +367,17 @@ impl Workbench {
                 self.panel = Panel::List("Diagnostics".into(), self.language.errors.clone());
                 self.panel_top = 0;
             }
-            Definition | References | Complete | Signature => self.request(cmd, "")?,
+            AutoComplete => {
+                self.session.manual_completion = !self.session.manual_completion;
+                self.status = if self.session.manual_completion {
+                    "Suggestions · Ctrl+Space only"
+                } else {
+                    "Automatic suggestions enabled"
+                }
+                .into();
+            }
+            Complete => self.suggest(true),
+            Definition | References | Signature => self.request(cmd, "")?,
             Shell if self.terminals.current().is_some() => {
                 self.show_term = !self.show_term;
                 self.term_focus = self.show_term;
@@ -360,7 +391,6 @@ impl Workbench {
             }
             Shell | NewTerminal | PowerShell | CommandPrompt | Wsl | RunFile => {
                 let (title, t) = if cmd == RunFile {
-                    ensure!(!self.doc().dirty(), "Save the file before running");
                     (self.doc().title().to_owned(), Terminal::run(&self.path()?)?)
                 } else {
                     let program = match cmd {

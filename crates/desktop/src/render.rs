@@ -1,10 +1,12 @@
 //! Desktop chrome and editor viewport composed from native WarpUI elements.
+mod completion;
 mod explorer;
 mod find;
 mod git;
 mod languages;
 mod panels;
 mod popup;
+pub(crate) mod syntax;
 mod terminal;
 #[cfg(test)]
 mod tests;
@@ -13,12 +15,9 @@ use crate::{
     canvas::{Action, Canvas, rgb},
     commands::Cmd,
 };
-use syntect::easy::HighlightLines;
+use slate_editor::ColorScheme;
 use unicode_width::UnicodeWidthStr;
-use warpui::{
-    Element,
-    elements::{Highlight, HighlightedRange, Text},
-};
+use warpui::{Element, elements::Text};
 
 #[derive(Clone, Copy)]
 struct Colors {
@@ -40,6 +39,77 @@ struct Colors {
     blue: u32,
 }
 impl Colors {
+    fn themed(scheme: ColorScheme, light: bool) -> Self {
+        let base = Self::get(light);
+        use ColorScheme::*;
+        match (scheme, light) {
+            (MindSlate, _) => base,
+            (Darcula, false) => Self {
+                bg: 0x2b2b2b,
+                fg: 0xa9b7c6,
+                highlight: 0x323232,
+                selection: 0x214283,
+                chrome: 0x3c3f41,
+                bar: 0x353739,
+                edge: 0x515658,
+                accent: 0x90c7ff,
+                tint: 0x365880,
+                ..base
+            },
+            (Darcula, true) => Self {
+                fg: 0x080808,
+                highlight: 0xfffae3,
+                selection: 0xa6d2ff,
+                accent: 0x235bba,
+                tint: 0xddeaff,
+                ..base
+            },
+            (VsCode, false) => Self {
+                bg: 0x1e1e1e,
+                fg: 0xd4d4d4,
+                highlight: 0x282828,
+                selection: 0x264f78,
+                chrome: 0x252526,
+                bar: 0x2d2d2d,
+                edge: 0x404040,
+                accent: 0x75beff,
+                tint: 0x163c5c,
+                ..base
+            },
+            (VsCode, true) => Self {
+                fg: 0x000000,
+                selection: 0xadd6ff,
+                highlight: 0xf5f5f5,
+                chrome: 0xf3f3f3,
+                bar: 0xececec,
+                accent: 0x005fb8,
+                tint: 0xdcecff,
+                ..base
+            },
+            (VisualStudio, false) => Self {
+                bg: 0x1e1e1e,
+                fg: 0xdcdcdc,
+                highlight: 0x292931,
+                selection: 0x304b66,
+                chrome: 0x2d2d30,
+                bar: 0x252526,
+                edge: 0x45454c,
+                accent: 0xc9b1ff,
+                tint: 0x473c67,
+                ..base
+            },
+            (VisualStudio, true) => Self {
+                fg: 0x000000,
+                selection: 0xadd6ff,
+                highlight: 0xf5f5f9,
+                chrome: 0xf5f5fa,
+                bar: 0xe9e9f2,
+                accent: 0x614197,
+                tint: 0xe9e1fb,
+                ..base
+            },
+        }
+    }
     fn get(light: bool) -> Self {
         if light {
             Self {
@@ -147,7 +217,7 @@ impl Workbench {
         a: Action,
         active: bool,
     ) {
-        let p = Colors::get(self.session.light);
+        let p = Colors::themed(self.session.scheme, self.session.light);
         let [x, y, w, h] = b;
         let hover = c.hit(b, a);
         if active || hover {
@@ -202,7 +272,7 @@ impl Workbench {
         }
     }
     pub fn draw(&mut self, c: &mut Canvas, w: f32, h: f32) {
-        let p = Colors::get(self.session.light);
+        let p = Colors::themed(self.session.scheme, self.session.light);
         let search = self
             .prompt
             .as_ref()
@@ -283,6 +353,7 @@ impl Workbench {
             self.divider(c, p, [0., bottom, w, 1.], Divider::Terminal);
         }
         self.footer(c, p);
+        self.suggestions(c, p);
         if let Some(([x, y, width, height], label)) = c.tooltip
             && self.prompt.is_none()
         {
@@ -426,14 +497,16 @@ impl Workbench {
                 x += 10.;
             }
         }
-        self.control(
-            c,
-            [w - 250., 46., 66., 28.],
-            "Run",
-            Some(ico::PLAY),
-            Action::Run(RunFile),
-            true,
-        );
+        let run = [w - 250., 46., 66., 28.];
+        if let Some(reason) = self.run_disabled() {
+            if c.hit(run, Action::Disabled) {
+                c.tooltip = Some((run, reason));
+            }
+            c.icon(run[0] + 8., 52., 16., ico::PLAY, p.quiet);
+            c.label([run[0] + 29., 51., 35.], "Run", self.fonts.ui, 13., p.quiet);
+        } else {
+            self.control(c, run, "Run", Some(ico::PLAY), Action::Run(RunFile), true);
+        }
         self.control(
             c,
             [w - 177., 46., 94., 28.],
@@ -565,25 +638,18 @@ impl Workbench {
             p.accent,
         );
     }
-    fn editor_view(&self, c: &mut Canvas, p: Colors, end: f32, bottom: f32) {
+    fn editor_view(&mut self, c: &mut Canvas, p: Colors, end: f32, bottom: f32) {
         let m = &self.layout;
-        let d = self.doc();
+        let d = &self.docs[self.active];
         let x = m.x;
         let px = self.session.font_size as f32;
-        let syntax = self
-            .syntax
-            .find_syntax_by_extension(match d.extension().as_str() {
-                "csproj" | "fsproj" | "vbproj" | "props" | "targets" => "xml",
-                "csx" => "cs",
-                ext => ext,
-            })
-            .unwrap_or_else(|| self.syntax.find_syntax_plain_text());
-        let theme = &self.themes.themes[if self.session.light {
-            "InspiredGitHub"
-        } else {
-            "base16-ocean.dark"
-        }];
-        let mut highlighter = HighlightLines::new(syntax, theme);
+        let colors = self.syntax.visible(
+            d,
+            m.rows,
+            m.cols,
+            (self.session.scheme, self.session.light),
+            p.fg,
+        );
         let selected = d.selection();
         for row in d.top..(d.top + m.rows).min(d.lines()) {
             let y = m.editor_top + (row - d.top) as f32 * m.step;
@@ -663,26 +729,7 @@ impl Workbench {
                     },
                 )
             }
-            let mut text = line.replace('\t', "    ");
-            text.push('\n');
-            let mut ranges = Vec::new();
-            if let Ok(spans) = highlighter.highlight_line(&text, &self.syntax) {
-                let mut pos = 0;
-                for (style, word) in spans {
-                    let next = pos + word.trim_end_matches('\n').chars().count();
-                    let fg = style.foreground;
-                    if next > pos && Some(fg) != theme.settings.foreground {
-                        ranges.push(HighlightedRange {
-                            highlight: Highlight::new().with_foreground_color(
-                                pathfinder_color::ColorU::new(fg.r, fg.g, fg.b, 255),
-                            ),
-                            highlight_indices: (pos..next).collect(),
-                        });
-                    }
-                    pos = next;
-                }
-            }
-            text.pop();
+            let text = line.replace('\t', "    ");
             if !text.is_empty() {
                 c.put(
                     tx,
@@ -692,7 +739,7 @@ impl Workbench {
                     Text::new(text, self.fonts.mono, px)
                         .soft_wrap(false)
                         .with_color(rgb(p.fg))
-                        .with_highlights(ranges)
+                        .with_highlights(colors[row - d.top].clone())
                         .finish(),
                 )
             }

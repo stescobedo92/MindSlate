@@ -278,6 +278,28 @@ impl Document {
         };
         start + col.min(end - start)
     }
+    /// LSP columns are UTF-16 code units relative to the current line.
+    pub fn utf16_column(&self) -> usize {
+        let body = &self.current.body;
+        body.char_to_utf16_cu(self.cursor()) - body.char_to_utf16_cu(self.offset(self.row(), 0))
+    }
+    /// Convert a protocol position without allocating the line. Reject invalid
+    /// rows, positions beyond the line and offsets inside a surrogate pair.
+    pub fn utf16_offset(&self, row: usize, column: usize) -> Option<usize> {
+        if row >= self.lines() {
+            return None;
+        }
+        let body = &self.current.body;
+        let units = body
+            .char_to_utf16_cu(self.offset(row, 0))
+            .checked_add(column)?;
+        if units > body.len_utf16_cu() {
+            return None;
+        }
+        let index = body.utf16_cu_to_char(units);
+        (index <= self.offset(row, usize::MAX) && body.char_to_utf16_cu(index) == units)
+            .then_some(index)
+    }
     pub fn selection(&self) -> Range<usize> {
         self.cursor().min(self.current.anchor)..self.cursor().max(self.current.anchor)
     }
@@ -304,7 +326,14 @@ impl Document {
         self.current.revision = self.serial;
     }
     pub fn edit(&mut self, insert: &str) {
-        let range = self.selection();
+        self.replace_range(self.selection(), insert);
+    }
+    /// Apply one completion without changing the cursor or selection recorded
+    /// in the undo snapshot. Offsets use Unicode scalar values.
+    pub fn replace_range(&mut self, range: Range<usize>, insert: &str) {
+        if range.start > range.end || range.end > self.len() {
+            return;
+        }
         if range.is_empty() && insert.is_empty() {
             return;
         }

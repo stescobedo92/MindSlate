@@ -269,8 +269,28 @@ impl Workbench {
                 14.,
                 if i == selected { p.accent } else { p.fg },
             );
+            if prompt.mode == Mode::Command(Cmd::ColorTheme) && w > 395. {
+                let (scheme, light, _) = crate::themes::PRESETS[item.index];
+                let preview = Colors::themed(scheme, light);
+                let tokens = crate::themes::Tokens::for_scheme(scheme, light);
+                let left = x + w - 130.;
+                c.rounded([left, top + 4., 112., 26.], preview.bg, 4.);
+                for (offset, label, color) in [
+                    (8., "let", tokens.keyword),
+                    (40., "42", tokens.number),
+                    (64., "\"abc\"", tokens.string),
+                ] {
+                    c.label(
+                        [left + offset, top + 7., 46.],
+                        label,
+                        self.fonts.mono,
+                        13.,
+                        color,
+                    );
+                }
+            }
             c.label(
-                [x + w - 182., top + 8., 163.],
+                [x + w - 190., top + 8., 168.],
                 &item.hint,
                 self.fonts.mono,
                 12.,

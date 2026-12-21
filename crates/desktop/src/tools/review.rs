@@ -10,7 +10,6 @@ impl Workbench {
             Panel::Git => self.source.len(),
             Panel::Code => slate_services::lsp::SERVERS.len(),
             Panel::Table(rows) => rows.len(),
-            Panel::Complete(items) => items.len(),
             Panel::Diff(diff) => diff.alignment.rows,
             _ => 0,
         }

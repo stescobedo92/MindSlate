@@ -60,35 +60,6 @@ impl Workbench {
         if self.language.client.is_none() && matches!(cmd, Cmd::Definition | Cmd::References) {
             return self.local_navigation(cmd);
         }
-        // Local suggestions keep ordinary text editing useful without an LSP.
-        if cmd == Cmd::Complete && self.language.client.is_none() {
-            let d = self.doc();
-            let prefix = d.segment(d.row(), 0, d.column());
-            let prefix = prefix
-                .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
-                .next()
-                .unwrap_or_default();
-            let mut words = std::collections::BTreeSet::new();
-            for row in d.row().saturating_sub(300)..(d.row() + 301).min(d.lines()) {
-                let line = d.segment(row, 0, 2048);
-                for word in line.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
-                    if word.len() > prefix.len().max(1) && word.starts_with(prefix) {
-                        words.insert(word.to_owned());
-                    }
-                }
-            }
-            ensure!(!words.is_empty(), "No matching words in this document");
-            self.panel = Panel::Complete(
-                words
-                    .into_iter()
-                    .take(200)
-                    .map(|word| serde_json::json!({"label":word}))
-                    .collect(),
-            );
-            self.panel_top = 0;
-            self.status = "Suggestions from this document".into();
-            return Ok(());
-        }
         if self.language.client.is_none() {
             self.panel = Panel::Code;
             bail!("{} needs a language server", cmd.info().1);
@@ -97,7 +68,6 @@ impl Workbench {
             Cmd::References => "references",
             Cmd::Definition => "definition",
             Cmd::Rename => "rename",
-            Cmd::Complete => "completion",
             Cmd::Signature => "signatureHelp",
             _ => bail!("Unknown request"),
         };
@@ -106,12 +76,7 @@ impl Workbench {
             ensure!(!d.dirty(), "Save this file before renaming")
         }
         let row = d.row();
-        let col = d
-            .line(row)
-            .chars()
-            .take(d.column())
-            .map(char::len_utf16)
-            .sum();
+        let col = d.utf16_column();
         let rev = d.revision();
         let text = (self.language.synced != Some(rev)).then(|| d.text());
         let client = self
@@ -146,11 +111,23 @@ impl Workbench {
         let doc = &self.docs[self.active];
         if client.ready
             && self.language.synced != Some(doc.revision())
-            && self.language.changed.is_none()
+            && (self.language.changed.is_none()
+                || self.completion.as_ref().is_some_and(|list| list.manual))
         {
             client.sync(&doc.text())?;
             self.language.synced = Some(doc.revision());
             changed = true;
+        }
+        // Wait for the normal edit debounce and didChange. Completion requests
+        // have their own id and cannot consume a navigation or rename response.
+        if client.ready
+            && self.language.synced == Some(doc.revision())
+            && let Some(list) = &mut self.completion
+            && list.request.is_none()
+            && list.current(doc)
+        {
+            let col = doc.utf16_column();
+            list.request = Some(client.request("completion", doc.row(), col, "")?);
         }
         if client.ready
             && let Some((cmd, name, revision, cursor)) = self.language.queued.take()
@@ -187,6 +164,21 @@ impl Workbench {
                     .collect();
                 if matches!(&self.panel,Panel::List(title,_) if title=="Diagnostics") {
                     self.command(Cmd::Diagnostics)?
+                }
+                changed = true;
+            } else if let Some(list) = &mut self.completion
+                && let Some(id) = list.request
+                && event["id"].as_u64() == Some(id)
+                && list.current(&self.docs[self.active])
+            {
+                list.merge(&self.docs[self.active], &event["result"]);
+                if list.manual {
+                    self.status = if list.items.is_empty() {
+                        "No matching suggestions"
+                    } else {
+                        "Suggestions · Tab or Enter to accept"
+                    }
+                    .into();
                 }
                 changed = true;
             } else if let Some((id, cmd, revision)) = self.language.pending
@@ -238,13 +230,6 @@ impl Workbench {
                 );
                 self.show_batch(lsp::rename(root, value)?);
             }
-            Cmd::Complete => {
-                let items = value
-                    .as_array()
-                    .or_else(|| value["items"].as_array())
-                    .context("No completions")?;
-                self.panel = Panel::Complete(items.iter().take(250).cloned().collect())
-            }
             Cmd::Signature => {
                 let lines = value["signatures"]
                     .as_array()
@@ -256,32 +241,6 @@ impl Workbench {
             }
             _ => {}
         }
-        Ok(())
-    }
-    pub fn complete(&mut self, item: Value) -> Result<()> {
-        if item["textEdit"]["range"].is_object() {
-            let text = lsp::edit(&self.doc().text(), &[item["textEdit"].clone()])?;
-            self.doc_mut().replace(&text);
-        } else {
-            let label = item["insertText"]
-                .as_str()
-                .or_else(|| item["label"].as_str())
-                .context("No insertion text")?;
-            let doc = self.doc_mut();
-            let prefix = doc
-                .line(doc.row())
-                .chars()
-                .take(doc.column())
-                .collect::<String>();
-            let n = prefix
-                .chars()
-                .rev()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .count();
-            doc.go(doc.cursor() - n, true);
-            doc.edit(label)
-        }
-        self.panel = Panel::None;
         Ok(())
     }
 }

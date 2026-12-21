@@ -5,6 +5,21 @@ use crate::app::{Language, Workbench};
 use slate_services::lsp::{self, Server};
 use std::{collections::BTreeMap, path::PathBuf, sync::mpsc, thread};
 
+/// Reuse a bundled grammar for related formats regardless of LSP availability.
+pub(crate) fn grammar(ext: &str) -> &str {
+    match ext {
+        "slnx" | "csproj" | "fsproj" | "vbproj" | "vcxproj" | "props" | "targets" | "config"
+        | "xaml" | "resx" | "svg" | "nuspec" | "xml" => "xml",
+        "csx" => "cs",
+        "mjs" | "cjs" | "ts" | "tsx" | "jsx" => "js",
+        "jsonc" | "jsonl" => "json",
+        "mdx" => "md",
+        "yml" => "yaml",
+        "bash" | "zsh" => "sh",
+        _ => ext,
+    }
+}
+
 type Tools = BTreeMap<&'static str, PathBuf>;
 #[derive(Default)]
 pub struct Catalog {
