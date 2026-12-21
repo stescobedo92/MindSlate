@@ -11,6 +11,8 @@ pub(crate) fn grammar(ext: &str) -> &str {
         "slnx" | "csproj" | "fsproj" | "vbproj" | "vcxproj" | "props" | "targets" | "config"
         | "xaml" | "resx" | "svg" | "nuspec" | "xml" => "xml",
         "csx" => "cs",
+        "cc" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++" | "cppm" | "ccm" | "cxxm" | "mpp"
+        | "ixx" | "inl" | "ipp" | "tpp" => "cpp",
         "mjs" | "cjs" | "ts" | "tsx" | "jsx" => "js",
         "jsonc" | "jsonl" => "json",
         "mdx" => "md",

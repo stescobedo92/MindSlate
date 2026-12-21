@@ -47,10 +47,30 @@ pub enum Panel {
     Git,
     Code,
 }
+impl Panel {
+    pub fn git_review(&self) -> bool {
+        matches!(
+            self,
+            Self::Diff(Comparison {
+                source: Source::Changes { .. },
+                ..
+            })
+        )
+    }
+
+    pub fn source_control(&self) -> bool {
+        matches!(self, Self::Git) || self.git_review()
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum Source {
     Tab(usize),
     Git,
+    Changes {
+        before: git::Version,
+        after: git::Version,
+    },
     Clipboard,
     Semantic,
     Batch,
@@ -63,6 +83,7 @@ pub struct Comparison {
     pub blocks: Vec<Block>,
     pub alignment: Alignment,
     pub current: usize,
+    pub column: usize,
 }
 impl Comparison {
     pub fn new(left: String, right: String, label: String, source: Source) -> Self {
@@ -76,6 +97,7 @@ impl Comparison {
             blocks,
             alignment,
             current: 0,
+            column: 0,
         }
     }
 }
@@ -460,10 +482,14 @@ impl Workbench {
         self.scan = Some(Scan::start(path));
     }
     pub fn activate(&mut self, i: usize) {
+        self.source.review = None;
         self.active = i.min(self.docs.len() - 1);
         self.completion = None;
         self.syntax.invalidate();
         self.runner = crate::run::Availability::check(self.doc());
+        if self.panel.git_review() {
+            self.panel = Panel::Git;
+        }
         if !matches!(self.panel, Panel::Git) {
             self.panel = Panel::None;
             self.panel_top = 0;
@@ -501,16 +527,20 @@ impl Workbench {
         {
             self.activate(i);
         } else {
-            let doc = Document::open(&canonical)?;
-            if self.docs.len() == 1 && self.doc().path.is_none() && !self.doc().dirty() {
-                self.docs.clear()
-            }
-            self.docs.push(doc);
-            self.git_refresh();
-            self.activate(self.docs.len() - 1);
+            self.open_document(Document::open(&canonical)?);
         }
         Ok(())
     }
+
+    pub(crate) fn open_document(&mut self, doc: Document) {
+        if self.docs.len() == 1 && self.doc().path.is_none() && !self.doc().dirty() {
+            self.docs.clear()
+        }
+        self.docs.push(doc);
+        self.git_refresh();
+        self.activate(self.docs.len() - 1);
+    }
+
     pub fn save(&mut self, as_new: bool) -> Result<()> {
         let mut path = self.doc().path.clone();
         if as_new || path.is_none() {
@@ -594,6 +624,7 @@ impl Workbench {
         self.reveal();
     }
     pub fn changed(&mut self) {
+        self.source.review = None;
         if self.doc().path.is_none() && (self.language.project_only || self.doc().is_empty()) {
             self.reset_language();
         }
@@ -723,7 +754,7 @@ impl Workbench {
         }
         let before = (self.active, self.doc().revision());
         let was_dirty = self.doc().dirty();
-        let scroll = matches!(action, Action::Scroll(..));
+        let scroll = matches!(action, Action::Scroll(..) | Action::Zoom(_));
         let suggest = !self.session.manual_completion
             && !self.recording
             && self.prompt.is_none()
@@ -812,8 +843,13 @@ impl Workbench {
             Action::Resize(d, reset) => self.panes.begin(d, reset),
             Action::Drag(x, y) => {
                 if self.panes.dragging.is_some() {
+                    let width = if self.panes.dragging == Some(crate::panes::Divider::Compare) {
+                        self.layout.end
+                    } else {
+                        self.layout.width
+                    };
                     self.panes
-                        .drag(x, y, self.layout.width, self.layout.height, self.layout.x)
+                        .drag(x, y, width, self.layout.height, self.layout.x)
                 } else if self.panes.selecting && x >= self.layout.x + 60. {
                     self.click(x, y, true, 1)
                 }
@@ -824,6 +860,7 @@ impl Workbench {
             }
             Action::Scroll(x, y, lines) => self.scroll(x, y, lines),
             Action::Zoom(steps) => self.session.zoom(steps),
+            Action::Pan(by) => self.pan_review(by),
             Action::Side(path, directory) => {
                 if directory {
                     if let Some(tree) = &mut self.explorer {
@@ -844,7 +881,7 @@ impl Workbench {
             Action::Task(row) => self.toggle_task(row),
             Action::Dismiss => {
                 self.prompt = None;
-                self.panel = Panel::None;
+                self.dismiss_panel();
                 self.term_focus = false;
             }
             Action::Escape => self.prompt = None,
@@ -916,7 +953,7 @@ impl Workbench {
                 if self.term_focus {
                     self.term_focus = false
                 } else {
-                    self.panel = Panel::None
+                    self.dismiss_panel()
                 }
             }
             return Ok(());
@@ -933,6 +970,10 @@ impl Workbench {
         }
         if let Panel::Diff(_) = self.panel {
             return match k.key.as_str() {
+                "left" | "right" => {
+                    self.pan_review(if k.key == "left" { -8 } else { 8 });
+                    Ok(())
+                }
                 "down" => self.tool_action(Action::Hunk(1)),
                 "up" => self.tool_action(Action::Hunk(-1)),
                 _ => Ok(()),
@@ -1026,6 +1067,15 @@ impl Workbench {
             doc.select(doc.offset(row, n - a)..doc.offset(row, n + b));
         }
     }
+    fn dismiss_panel(&mut self) {
+        self.source.review = None;
+        self.panel = if self.panel.git_review() {
+            Panel::Git
+        } else {
+            Panel::None
+        };
+    }
+
     fn scroll(&mut self, x: f32, y: f32, lines: isize) {
         if let Some(p) = &mut self.prompt {
             p.selected = p.selected.saturating_add_signed(lines);
@@ -1041,7 +1091,13 @@ impl Workbench {
                     .as_ref()
                     .map_or(0, |tree| tree.rows.len().saturating_sub(1)),
             )
-        } else if !matches!(self.panel, Panel::None | Panel::Preview(_))
+        } else if self.panel.source_control() && x >= self.layout.end {
+            self.source.top = self
+                .source
+                .top
+                .saturating_add_signed(lines)
+                .min(self.source.len().saturating_sub(1));
+        } else if !matches!(self.panel, Panel::None | Panel::Preview(_) | Panel::Git)
             && (matches!(self.panel, Panel::Diff(_))
                 || x > self.layout.x + 68. + self.layout.cols as f32 * self.layout.cell)
         {

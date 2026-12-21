@@ -1,6 +1,7 @@
 //! Git work runs outside the window thread. Each result belongs to one
 //! folder. Only explicit UI actions may change refs, the index or files.
 mod changes;
+mod review;
 
 use crate::{
     app::{Mode, Panel, Prompt, Workbench},
@@ -8,7 +9,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use slate_editor::Document;
-use slate_services::git::{Operation, Repository, Status};
+use slate_services::git::{Operation, Repository, Review, Status};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -31,8 +32,9 @@ pub enum Page {
 pub enum Control {
     Select(Page),
     Execute(Operation),
-    Open(String),
-    Focus(PathBuf),
+    Compare(Review),
+    Edit,
+    Hide,
     Save(PathBuf),
 }
 
@@ -46,6 +48,9 @@ pub struct SourceControl {
     pub folder: PathBuf,
     pub repository: Option<Repository>,
     pub page: Page,
+    pub top: usize,
+    pub hide_in_review: bool,
+    pub review: Option<mpsc::Receiver<Result<review::Loaded>>>,
     pub detail: Vec<String>,
     pub busy: bool,
     pub error: Option<String>,
@@ -70,6 +75,7 @@ impl SourceControl {
         self.last_status.is_none()
     }
     fn invalidate(&mut self) {
+        self.review = None;
         self.last_snapshot = None;
         self.last_status = None;
         self.status = None;
@@ -194,15 +200,20 @@ impl Workbench {
     }
     pub fn git_buffers_changed(&mut self) {
         self.source.sync_buffers(&self.docs);
-        if matches!(self.panel, Panel::Git) && self.source.page == Page::Changes {
-            self.panel_top = self.panel_top.min(self.source.len().saturating_sub(1));
+        if self.source.page == Page::Changes {
+            self.source.top = self.source.top.min(self.source.len().saturating_sub(1));
         }
     }
     pub fn git_tick(&mut self) -> bool {
         let folder = self.git_folder().unwrap_or_default();
-        let full = matches!(self.panel, Panel::Git);
+        let full = self.panel.source_control();
         if !self.source.busy && folder != self.source.folder {
             self.source = SourceControl::default();
+        }
+        if !full {
+            self.source.review = None;
+        } else if self.poll_review() {
+            return true;
         }
         if let Some(response) = self.source.pending.as_ref().and_then(|r| r.try_recv().ok()) {
             if folder != self.source.folder {
@@ -307,7 +318,7 @@ impl Workbench {
                         }
                     }
                 }
-                self.panel_top = 0;
+                self.source.top = 0;
             }
             return true;
         }
@@ -361,8 +372,9 @@ impl Workbench {
     }
     pub fn git_page(&mut self, page: Page) {
         self.panel = Panel::Git;
-        self.panel_top = 0;
+        self.source.top = 0;
         self.source.page = page;
+        self.source.review = None;
         self.term_focus = false;
         if let Some(folder) = self.git_folder() {
             self.source.start(folder, true, None, &self.docs);
@@ -371,28 +383,34 @@ impl Workbench {
     pub fn git_action(&mut self, button: Control) -> Result<()> {
         match button {
             Control::Select(p) => self.git_page(p),
-            Control::Open(file) => {
-                let repo = self
-                    .source
-                    .repository
-                    .as_ref()
-                    .context("Open a repository")?;
-                let path = repo.root.join(file).canonicalize()?;
-                ensure!(path.starts_with(&repo.root), "Path outside repository");
-                self.open(&path)?;
-                self.panel = Panel::Git;
+            Control::Compare(plan) => self.compare_change(plan)?,
+            Control::Edit => {
+                if let Panel::Diff(diff) = &self.panel
+                    && self.panel.git_review()
+                {
+                    let row = diff.blocks.get(diff.current).map(|b| b.new.start);
+                    self.source.review = None;
+                    self.panel = Panel::Git;
+                    if let Some(row) = row {
+                        self.jump(row);
+                    }
+                }
             }
-            Control::Focus(ref path) | Control::Save(ref path) => {
+            Control::Hide => {
+                self.source.review = None;
+                self.source.hide_in_review = true;
+            }
+            Control::Save(ref path) => {
                 self.term_focus = false;
                 let i = self
                     .docs
                     .iter()
                     .position(|d| d.path.as_ref() == Some(path))
                     .context("The document is no longer open")?;
-                if self.active != i {
+                if self.active != i || self.panel.git_review() {
                     self.activate(i);
                 }
-                if matches!(button, Control::Save(_)) && self.doc().dirty() {
+                if self.doc().dirty() {
                     self.save(false)?;
                 }
             }
@@ -513,6 +531,7 @@ impl Workbench {
         }
         self.panel = Panel::Git;
         self.term_focus = false;
+        self.source.review = None;
         self.source.start(folder, true, Some(op), &self.docs);
         Ok(())
     }

@@ -1,7 +1,7 @@
 //! Source Control uses SVG tools with one hit target and tooltip per action.
 use super::*;
 use crate::source_control::{Control, Page};
-use slate_services::git::{Operation as Op, Repository};
+use slate_services::git::{Operation as Op, Repository, Review};
 
 fn execute(op: Op) -> Action {
     Action::Git(Control::Execute(op))
@@ -23,7 +23,7 @@ impl Workbench {
                     c,
                     p,
                     [*x, y, width - 3., 27.],
-                    matches!(self.panel, Panel::Git),
+                    self.panel.source_control(),
                 );
             }
             return;
@@ -43,7 +43,7 @@ impl Workbench {
         }
         let b = [*x, y, width - 3., 27.];
         let hot = c.hit(b, Action::Run(Cmd::GitOpen));
-        if hot || matches!(self.panel, Panel::Git) {
+        if hot || self.panel.source_control() {
             c.rounded(b, p.tint, 3.)
         }
         c.icon(
@@ -239,7 +239,9 @@ impl Workbench {
         }
         let left = toolbar(c, p, right, top, controls);
         let checking = state.page == Page::Changes && state.len() == 0 && state.checking_changes();
-        let heading = if checking || state.page == Page::Detail || left - x < 110. {
+        let heading = if state.review.is_some() {
+            "Comparing…".to_owned()
+        } else if checking || state.page == Page::Detail || left - x < 110. {
             title.to_owned()
         } else {
             format!("{title}   ·   {}", state.len())
@@ -300,7 +302,7 @@ impl Workbench {
         let [x, w, mut y, bottom] = bounds;
         let right = x + w - 9.;
         let page = self.source.page;
-        for i in self.panel_top..self.source.len() {
+        for i in self.source.top..self.source.len() {
             let compact = w < 285. || (page == Page::Changes && w < 350.);
             let h = match page {
                 Page::Detail => 22.,
@@ -326,27 +328,37 @@ impl Workbench {
                     };
                     let name = row.name;
                     let mut tools = Vec::new();
-                    let action = if let Some(path) = row.buffer {
+                    let compare = |staged| {
+                        Action::Git(Control::Compare(Review::new(
+                            name,
+                            row.disk,
+                            row.buffer.is_some(),
+                            staged,
+                        )))
+                    };
+                    if let Panel::Diff(diff) = &self.panel
+                        && diff.label == name
+                    {
+                        c.rounded([x + 8., y, w - 16., h - 2.], p.tint, 4.);
+                    }
+                    row_target(c, compare(false));
+                    if let Some(path) = row.buffer {
                         tools.push(Tool {
                             icon: ico::SAVE,
                             tip: "Save file",
                             action: Action::Git(Control::Save(path.clone())),
                         });
-                        Action::Git(Control::Focus(path.clone()))
-                    } else if let Some(change) = row.disk.filter(|c| c.xy.contains('D')) {
-                        execute(Op::Patch(name.into(), change.staged()))
-                    } else {
-                        Action::Git(Control::Open(name.into()))
-                    };
-                    row_target(c, action);
+                    }
                     if let Some(change) = row.disk {
-                        if change.xy != "??" {
-                            tools.push(Tool::operation(
-                                ico::DIFF,
-                                "Show Git diff on disk",
-                                Op::Patch(name.into(), !change.unstaged()),
-                            ));
-                        }
+                        tools.push(Tool {
+                            icon: ico::DIFF,
+                            tip: if change.staged() {
+                                "Compare staged changes"
+                            } else {
+                                "Compare changes"
+                            },
+                            action: compare(change.staged()),
+                        });
                         if change.unstaged() && row.buffer.is_none() {
                             tools.push(Tool::operation(
                                 ico::PLUS,

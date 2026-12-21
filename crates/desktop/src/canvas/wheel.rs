@@ -1,12 +1,38 @@
 //! Translate WarpUI's line and logical pixel deltas without changing focus.
 use super::{Action, Vector2F};
 
+/// Some Windows keyboards report a side-specific Control key before the
+/// generic modifier changes. Read the UI thread's state for this wheel event.
+pub(super) fn control_pressed(reported: bool) -> bool {
+    #[cfg(windows)]
+    if !reported {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            GetKeyState, VK_LCONTROL, VK_RCONTROL, VK_RMENU,
+        };
+        // SAFETY: GetKeyState takes only a virtual key code. A negative
+        // value means the key was down when this input message was read.
+        let down = |key: u16| unsafe { GetKeyState(i32::from(key)) < 0 };
+        // Preserve AltGr on international keyboard layouts.
+        return down(VK_RCONTROL) || (down(VK_LCONTROL) && !down(VK_RMENU));
+    }
+    reported
+}
+
 #[derive(Default)]
 pub struct Wheel {
     fraction: f32,
+    pub anchor: Option<f32>,
 }
 
 impl Wheel {
+    /// Keep the row beneath the pointer in place even when the caret
+    /// is outside the scrolled viewport.
+    pub fn anchored_top(top: usize, distance: f32, old_step: f32, step: f32) -> usize {
+        let before = (distance / old_step.max(1.)) as usize;
+        let after = (distance / step.max(1.)) as usize;
+        top.saturating_add(before).saturating_sub(after)
+    }
+
     pub(super) fn action(
         &mut self,
         point: Vector2F,
@@ -36,7 +62,11 @@ impl Wheel {
         let total = self.fraction + delta;
         self.fraction = total.fract();
         let steps = total as i8;
-        (steps != 0).then_some(Action::Zoom(steps))
+        if steps == 0 {
+            return None;
+        }
+        self.anchor = Some(point.y());
+        Some(Action::Zoom(steps))
     }
 }
 
@@ -60,6 +90,13 @@ mod tests {
         for ctrl in [true, false] {
             assert!(wheel.action(p, 0., false, ctrl).is_none());
         }
+    }
+
+    #[test]
+    fn zoom_preserves_the_row_under_the_pointer_and_clamps_at_the_top() {
+        assert_eq!(Wheel::anchored_top(120, 240., 24., 30.), 122);
+        assert_eq!(Wheel::anchored_top(122, 240., 30., 24.), 120);
+        assert_eq!(Wheel::anchored_top(0, 200., 30., 18.), 0);
     }
 
     #[test]

@@ -113,8 +113,37 @@ impl Workbench {
         ));
         self.position_diff()
     }
-    fn position_diff(&mut self) {
-        if let Panel::Diff(diff) = &self.panel {
+    pub(crate) fn pan_review(&mut self, by: isize) {
+        let Panel::Diff(diff) = &mut self.panel else {
+            return;
+        };
+        let available =
+            (self.layout.split - self.layout.x).min(self.layout.end - self.layout.split) - 54.;
+        let columns = (available / self.layout.cell.max(1.)) as usize;
+        // Bound work by the visible rows even when the file is very large.
+        let mut limit = 0;
+        for (side, text) in [&diff.left, &diff.right].into_iter().enumerate() {
+            for row in self.panel_top..(self.panel_top + self.layout.rows).min(diff.alignment.rows)
+            {
+                if let Some((_, line, _)) = diff.alignment.line(side, row, text) {
+                    limit = limit.max(
+                        line.chars()
+                            .take(diff.column + columns + 16)
+                            .map(|ch| if ch == '\t' { 4usize } else { 1 })
+                            .sum::<usize>(),
+                    );
+                }
+            }
+        }
+        diff.column = diff
+            .column
+            .saturating_add_signed(by)
+            .min(limit.saturating_sub(columns));
+    }
+
+    pub(crate) fn position_diff(&mut self) {
+        if let Panel::Diff(diff) = &mut self.panel {
+            diff.column = 0;
             self.panel_top = diff.alignment.start(diff.current).saturating_sub(4)
         }
     }
@@ -159,7 +188,10 @@ impl Workbench {
             Action::Merge(right) => {
                 let b = diff.blocks.get(diff.current).context("No changes")?;
                 ensure!(
-                    !matches!(diff.source, Source::Semantic | Source::Batch),
+                    !matches!(
+                        diff.source,
+                        Source::Semantic | Source::Batch | Source::Changes { .. }
+                    ),
                     "Review only"
                 );
                 if right {

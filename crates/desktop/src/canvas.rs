@@ -40,6 +40,7 @@ pub enum Action {
     Click(f32, f32, bool, u32),
     Scroll(f32, f32, isize),
     Zoom(i8),
+    Pan(isize),
     Escape,
     Regex,
     Case,
@@ -324,7 +325,7 @@ impl Element for Surface {
                     *position - origin,
                     delta.y(),
                     *precise,
-                    modifiers.ctrl,
+                    wheel::control_pressed(modifiers.ctrl),
                 ) else {
                     return false;
                 };

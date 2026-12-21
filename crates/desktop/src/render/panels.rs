@@ -9,7 +9,7 @@ impl Workbench {
         let title = match &self.panel {
             Panel::Preview(_) => "Markdown preview",
             Panel::List(title, _) => title,
-            Panel::Git => "Source Control",
+            panel if panel.source_control() => "Source Control",
             Panel::Code => "Language servers",
             Panel::Settings => "Project settings",
             Panel::Table(_) => "CSV table  ·  Click a cell to edit",
@@ -26,7 +26,11 @@ impl Workbench {
             c,
             [x + w - 36., TOP + 5., 30., 27.],
             ico::CLOSE,
-            Action::Dismiss,
+            if self.panel.git_review() {
+                Action::Git(crate::source_control::Control::Hide)
+            } else {
+                Action::Dismiss
+            },
         );
         c.rect(x, TOP + 38., w, 1., p.edge);
         let y = TOP + 49.;
@@ -146,7 +150,7 @@ impl Workbench {
                     }
                 }
             }
-            Panel::Git => self.source_control(c, p, x, w, y, bottom),
+            panel if panel.source_control() => self.source_control(c, p, x, w, y, bottom),
             Panel::Code => self.language_list(c, p, x, w, y, bottom),
             Panel::Settings => {
                 for (i, cmd) in [
@@ -177,7 +181,7 @@ impl Workbench {
     }
     pub(super) fn diff_view(&self, c: &mut Canvas, p: Colors, d: &Comparison, bottom: f32) {
         let x = self.layout.x;
-        let w = self.layout.width - x;
+        let w = self.layout.end - x;
         let a = self.layout.split - x;
         let b = w - a;
         let top = TOP + 5.;
@@ -221,6 +225,25 @@ impl Workbench {
                 Action::Apply,
                 true,
             );
+        } else if let Source::Changes { after, .. } = d.source {
+            if w >= 365. {
+                let (label, action) = if after == slate_services::git::Version::Deleted {
+                    ("Changes", Action::Dismiss)
+                } else {
+                    (
+                        "Open file",
+                        Action::Git(crate::source_control::Control::Edit),
+                    )
+                };
+                self.control(
+                    c,
+                    [x + 213., top, 111., 27.],
+                    label,
+                    Some(ico::FILE),
+                    action,
+                    true,
+                );
+            }
         } else if !matches!(d.source, Source::Semantic) {
             self.control(
                 c,
@@ -241,26 +264,45 @@ impl Workbench {
                 )
             }
         }
+        if w >= 450. && matches!(d.source, Source::Changes { .. }) {
+            for (dx, icon, by, tip) in [
+                (110., ico::LEFT, -8, "Scroll left"),
+                (76., ico::RIGHT, 8, "Scroll right"),
+            ] {
+                let bounds = [x + w - dx, top, 30., 27.];
+                if c.hit(bounds, Action::Pan(by)) {
+                    c.rounded(bounds, p.edge, 4.);
+                    c.tooltip = Some((bounds, tip));
+                }
+                c.icon(bounds[0] + 7., top + 6., 16., icon, p.soft);
+            }
+        }
         self.icon_button(c, [x + w - 38., top, 31., 27.], ico::CLOSE, Action::Dismiss);
+        let (left_title, right_title) = match d.source {
+            Source::Changes { before, after } => (
+                format!("{}  ·  {}", before.label(), d.label),
+                format!("{}  ·  {}", after.label(), d.label),
+            ),
+            Source::Batch => (d.label.clone(), "Proposed changes".into()),
+            _ => (d.label.clone(), self.doc().title().into()),
+        };
         c.label(
             [x + 14., top + 35., a - 24.],
-            &d.label,
+            left_title,
             self.fonts.bold,
             13.,
             p.red,
         );
         c.label(
             [self.layout.split + 14., top + 35., b - 25.],
-            if matches!(d.source, Source::Batch) {
-                "Proposed changes"
-            } else {
-                self.doc().title()
-            },
+            right_title,
             self.fonts.bold,
             13.,
             p.accent,
         );
         let y = top + 65.;
+        let font = self.session.font_size as f32;
+        let step = self.layout.step;
         for (side, text) in [&d.left, &d.right].iter().enumerate() {
             let (left, width) = if side == 0 {
                 (x, a)
@@ -268,16 +310,16 @@ impl Workbench {
                 (self.layout.split, b)
             };
             let old = side == 0;
-            for display in (self.panel_top..d.alignment.rows).take(((bottom - y) / 24.) as usize) {
-                let top = y + (display - self.panel_top) as f32 * 24.;
+            for display in (self.panel_top..d.alignment.rows).take(((bottom - y) / step) as usize) {
+                let top = y + (display - self.panel_top) as f32 * step;
                 let Some((row, line, changed)) = d.alignment.line(side, display, text) else {
-                    c.rect(left, top, width, 24., p.chrome);
+                    c.rect(left, top, width, step, p.chrome);
                     continue;
                 };
                 if let Some(i) = changed {
-                    c.rect(left, top, width, 24., if old { p.minus } else { p.plus });
+                    c.rect(left, top, width, step, if old { p.minus } else { p.plus });
                     if i == d.current {
-                        c.rect(left, top, 3., 24., if old { p.red } else { p.accent })
+                        c.rect(left, top, 3., step, if old { p.red } else { p.accent })
                     }
                 }
                 c.label(
@@ -287,13 +329,32 @@ impl Workbench {
                     12.,
                     p.quiet,
                 );
-                c.label(
-                    [left + 48., top + 2., width - 54.],
-                    line.replace('\t', "    "),
-                    self.fonts.mono,
-                    14.,
-                    p.fg,
-                );
+                if matches!(d.source, Source::Changes { .. }) {
+                    let styled = &self.syntax.sides[side][display - self.panel_top];
+                    c.put(
+                        left + 48.,
+                        top + 2.,
+                        width - 54.,
+                        step,
+                        Text::new(styled.text.clone(), self.fonts.mono, font)
+                            .soft_wrap(false)
+                            .with_color(rgb(p.fg))
+                            .with_highlights(styled.colors.clone())
+                            .finish(),
+                    );
+                } else {
+                    c.label(
+                        [left + 48., top + 2., width - 54.],
+                        line.replace('\t', "    ")
+                            .chars()
+                            .skip(d.column)
+                            .take(self.layout.cols + 8)
+                            .collect::<String>(),
+                        self.fonts.mono,
+                        font,
+                        p.fg,
+                    );
+                }
             }
         }
     }

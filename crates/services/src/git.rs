@@ -1,8 +1,10 @@
 use anyhow::{Context, Result, bail};
 use std::{path::Path, process::Command};
 
+mod compare;
 mod repository;
 mod transport;
+pub use compare::*;
 pub use repository::*;
 
 fn output(path: &Path, args: &[&str]) -> Result<String> {
@@ -10,7 +12,7 @@ fn output(path: &Path, args: &[&str]) -> Result<String> {
 }
 /// Keep argv separate from paths and user text. Native credential helpers can
 /// still display their own UI. No operation waits for terminal input.
-fn run(dir: &Path, args: &[&str]) -> Result<String> {
+fn run_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let mut command =
         Command::new(crate::program::installed("git", false).context("Install Git on PATH")?);
     #[cfg(windows)]
@@ -52,7 +54,10 @@ fn run(dir: &Path, args: &[&str]) -> Result<String> {
         }
         bail!("{message}");
     }
-    Ok(String::from_utf8(out.stdout)?)
+    Ok(out.stdout)
+}
+fn run(dir: &Path, args: &[&str]) -> Result<String> {
+    Ok(String::from_utf8(run_bytes(dir, args)?)?)
 }
 fn name(path: &Path) -> Result<&str> {
     path.file_name()

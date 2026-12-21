@@ -155,6 +155,12 @@ impl Colors {
 
 use crate::{icons as ico, panes::Divider};
 fn path_icon(path: &std::path::Path, p: Colors) -> (&'static str, u32) {
+    if path
+        .file_name()
+        .is_some_and(|file| file.eq_ignore_ascii_case(std::ffi::OsStr::new("CMakeLists.txt")))
+    {
+        return (ico::PROJECT, p.accent);
+    }
     let suffix = path
         .extension()
         .or_else(|| path.file_name())
@@ -175,7 +181,24 @@ fn file_icon(ext: &str, p: Colors) -> (&'static str, u32) {
             "javascript" => return (ico::JAVASCRIPT, p.orange),
             "typescript" => return (ico::TYPESCRIPT, p.blue),
             "json" => return (ico::JSON, p.orange),
-            "php" | "cpp" | "c" => return (ico::CODE, p.blue),
+            "cpp" => {
+                let header = matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "hh" | "hpp" | "hxx" | "h++" | "ipp" | "tpp" | "inl"
+                );
+                return (ico::CPP, if header { p.accent } else { p.blue });
+            }
+            "c" => {
+                return (
+                    ico::C_LANG,
+                    if ext.eq_ignore_ascii_case("h") {
+                        p.accent
+                    } else {
+                        p.blue
+                    },
+                );
+            }
+            "php" => return (ico::CODE, p.blue),
             _ => {}
         }
     }
@@ -185,7 +208,7 @@ fn file_icon(ext: &str, p: Colors) -> (&'static str, u32) {
             if p.bg == 0xffffff { 0x7736b6 } else { 0xc198ff },
         ),
         "csproj" | "vbproj" | "fsproj" | "vcxproj" | "props" | "targets" | "gradle" | "mod"
-        | "lock" => (ico::PROJECT, p.accent),
+        | "lock" | "cmake" => (ico::PROJECT, p.accent),
         "gitignore" | "gitattributes" | "gitmodules" => (ico::BRANCH, p.orange),
         "rs" => (ico::RUST, p.orange),
         "go" => (ico::GO, p.blue),
@@ -279,10 +302,13 @@ impl Workbench {
             .filter(|p| p.local())
             .map(Prompt::double);
         let editor_top = TOP + search.map_or(0., |double| if double { 90. } else { 50. });
-        let inspect = search.is_none() && !matches!(self.panel, Panel::None | Panel::Diff(_));
+        let mut inspect = search.is_none() && !matches!(self.panel, Panel::None | Panel::Diff(_));
         let mut bounds = self
             .panes
             .bounds(w, h, self.sidebar, inspect, self.show_term);
+        if self.panel.git_review() && search.is_none() && !self.source.hide_in_review {
+            inspect = self.panes.fit_review(&mut bounds, w);
+        }
         if search.is_some() {
             if w - bounds.left < 546. {
                 bounds.left = 0.;
@@ -293,7 +319,8 @@ impl Workbench {
         let font = self.session.font_size as f32;
         let step = (font * 1.58).ceil();
         let cell = font * self.fonts.advance;
-        let resized = self.layout.step != step
+        let old_step = self.layout.step;
+        let resized = old_step != step
             || self.layout.editor_top != editor_top
             || self.layout.width != w
             || self.layout.height != h
@@ -313,7 +340,16 @@ impl Workbench {
             rows: (((bottom - editor_top) / step) as usize).max(1),
             cols: (((end - x - 78.) / cell) as usize).max(2),
         };
-        if resized {
+        if let Some(y) = self.wheel.anchor.take() {
+            use crate::canvas::Wheel;
+            if matches!(self.panel, Panel::Diff(_)) {
+                self.panel_top = Wheel::anchored_top(self.panel_top, y - TOP - 70., old_step, step);
+            } else if old_step != step {
+                let top =
+                    Wheel::anchored_top(self.doc().top, y.min(bottom) - editor_top, old_step, step);
+                self.doc_mut().top = top.min(self.doc().lines().saturating_sub(self.layout.rows));
+            }
+        } else if resized {
             self.reveal();
         }
         c.hover = self.hover;
@@ -325,12 +361,25 @@ impl Workbench {
         if let Panel::Diff(diff) = &self.panel
             && search.is_none()
         {
+            let rows = ((bottom - TOP - 70.) / step) as usize;
+            self.panel_top = self
+                .panel_top
+                .min(diff.alignment.rows.saturating_sub(rows.max(1)));
+            if self.panel.git_review() {
+                self.syntax.review(
+                    diff,
+                    self.panel_top,
+                    [rows, self.layout.cols + 8],
+                    (self.session.scheme, self.session.light),
+                    p.fg,
+                );
+            }
             self.diff_view(c, p, diff, bottom)
         } else {
             self.editor_view(c, p, end, bottom);
-            if inspect {
-                self.panel_view(c, p, end, bottom)
-            }
+        }
+        if inspect {
+            self.panel_view(c, p, end, bottom)
         }
         if self.show_term {
             self.terminal_view(c, p, bottom)
@@ -626,6 +675,24 @@ impl Workbench {
             x -= width;
             c.label([x, y + 6., width - 4.], label, self.fonts.ui, 12., p.soft);
             c.hit([x, y, width, 27.], Action::Run(cmd));
+        }
+        if x >= 370. {
+            x -= 58.;
+            let zoom = [x, y, 54., 27.];
+            if c.hit(zoom, Action::Run(Cmd::ResetZoom)) {
+                c.rounded(zoom, p.tint, 3.);
+                c.tooltip = Some((zoom, "Ctrl + wheel to zoom · Click to reset"));
+            }
+            let percent = (f32::from(self.session.font_size) * 100.
+                / f32::from(slate_editor::Session::DEFAULT_FONT_SIZE))
+            .round();
+            c.label(
+                [x + 9., y + 6., 44.],
+                format!("{percent}%"),
+                self.fonts.ui,
+                12.,
+                p.soft,
+            );
         }
         self.git_footer(c, p, &mut x, y);
         if x < 48. {

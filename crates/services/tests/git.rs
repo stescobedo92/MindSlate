@@ -1,6 +1,6 @@
 //! Real Git repositories and a local bare remote. No network or user repo.
 use anyhow::Result;
-use slate_services::git::{Branch, Operation::*, Repository};
+use slate_services::git::{Branch, Operation::*, Repository, Review, Version};
 use std::{fs, path::Path, process::Command};
 
 fn git(dir: &Path, args: &[&str]) {
@@ -105,6 +105,100 @@ fn open_files_follow_git_scope_and_external_edits_are_visible() -> Result<()> {
 }
 
 #[test]
+fn review_separates_head_index_disk_and_buffer_without_writes() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    Init.execute(&root)?;
+    identity(&root);
+    let name = "src/test [v2].cpp";
+    fs::create_dir(root.join("src"))?;
+    let path = root.join("src").join("test [v2].cpp");
+    let write = |text: &str| fs::write(&path, slate_editor::Encoding::Utf16Le.encode(text));
+    write("head\r\n")?;
+    Stage(None).execute(&root)?;
+    Commit("Set initial value".into()).execute(&root)?;
+    write("index\r\n")?;
+    Stage(None).execute(&root)?;
+    write("working\r\n")?;
+    let status = Repository::read_status(&root)?;
+    let change = &status.changes[0];
+    assert_eq!(change.xy, "MM");
+    for (dirty, staged, expected_left, expected_right) in [
+        (false, false, "index\n", "working\n"),
+        (true, false, "index\n", "buffer\n"),
+        (true, true, "head\n", "index\n"),
+        (false, true, "head\n", "index\n"),
+    ] {
+        let plan = Review::new(name, Some(change), dirty, staged);
+        let view = plan.load(&root, dirty.then(|| "buffer\n".to_owned()))?;
+        assert_eq!(view.left, expected_left);
+        assert_eq!(view.right, expected_right);
+        assert_eq!(view.document.is_some(), !dirty);
+    }
+    assert_eq!(Repository::read_status(&root)?, status);
+    assert_eq!(slate_editor::Document::open(&path)?.text(), "working\n");
+    Ok(())
+}
+
+#[test]
+fn new_deleted_and_unsaved_reviews_use_the_correct_empty_side() -> Result<()> {
+    use Version::*;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    Init.execute(&root)?;
+    identity(&root);
+    let file = "new.cc";
+    let path = root.join(file);
+    let plan = || -> Result<Review> {
+        let status = Repository::read_status(&root)?;
+        Ok(Review::new(file, status.changes.first(), false, false))
+    };
+    fs::write(&path, "text\n")?;
+    let new = plan()?;
+    assert_eq!((new.before, new.after), (Empty, Working));
+    assert_eq!(new.load(&root, None)?.right, "text\n");
+    Stage(None).execute(&root)?;
+    let add = plan()?;
+    assert_eq!((add.before, add.after), (Empty, Index));
+    assert_eq!(add.load(&root, None)?.right, "text\n");
+    Commit("Add file".into()).execute(&root)?;
+    let dirty = Review::new(file, None, true, false).load(&root, Some("edited".into()))?;
+    assert_eq!(
+        (dirty.left.as_str(), dirty.right.as_str()),
+        ("text\n", "edited")
+    );
+    fs::remove_file(&path)?;
+    for base in [Index, Head] {
+        let deleted = plan()?;
+        assert_eq!((deleted.before, deleted.after), (base, Deleted));
+        let view = deleted.load(&root, None)?;
+        assert_eq!(view.left, "text\n");
+        assert!(view.right.is_empty() && view.document.is_none() && !path.exists());
+        if base == Index {
+            Stage(None).execute(&root)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn review_rejects_metadata_traversal_and_binary_files() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    for path in ["../outside", ".git/config", "src/../file", "/absolute", ""] {
+        assert!(Review::new(path, None, true, false).path(&root).is_err());
+    }
+    let file = "binary";
+    fs::write(root.join(file), b"data\0data")?;
+    assert!(
+        Review::new(file, None, false, false)
+            .load(&root, None)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn repository_workflow_and_conflict_recovery() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let first = dir.path().join("first");
@@ -189,6 +283,10 @@ fn repository_workflow_and_conflict_recovery() -> Result<()> {
     assert!(!conflict.to_string().trim().is_empty());
     let r = Repository::read(&second, true)?;
     assert!(r.merging && r.status.changes[0].conflict);
+    let review = Review::new(file, Some(&r.status.changes[0]), false, false);
+    let sides = review.load(&r.root, None)?;
+    assert_eq!(sides.left.trim(), "different");
+    assert!(sides.right.contains("<<<<<<<"));
     AbortMerge.execute(&second)?;
     assert_eq!(fs::read_to_string(second.join(file))?.trim(), "different");
     assert!(Repository::read(&second, true)?.status.changes.is_empty());

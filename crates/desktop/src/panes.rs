@@ -59,6 +59,20 @@ impl Panes {
             split,
         }
     }
+    /// Keep Changes beside a Git comparison when both code columns fit.
+    /// On narrow windows the comparison uses the full editor area.
+    pub fn fit_review(&self, bounds: &mut Bounds, width: f32) -> bool {
+        let available = width - bounds.left;
+        if available < 840. {
+            return false;
+        }
+        let inspector = (available * self.inspector.unwrap_or(0.29)).clamp(220., available - 620.);
+        bounds.right = width - inspector;
+        bounds.split = bounds.left
+            + (bounds.right - bounds.left) * self.compare.unwrap_or(0.5).clamp(0.18, 0.82);
+        true
+    }
+
     pub fn begin(&mut self, d: Divider, reset: bool) {
         self.selecting = false;
         self.dragging = (!reset).then_some(d);
@@ -92,6 +106,18 @@ impl Panes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn git_comparison_fits_two_columns_with_a_separate_inspector() {
+        let panes = Panes::default();
+        let mut wide = panes.bounds(1190., 760., true, false, false);
+        assert!(panes.fit_review(&mut wide, 1190.));
+        assert!(wide.split - wide.left >= 310. && wide.right - wide.split >= 310.);
+        assert!(1190. - wide.right >= 220.);
+        let mut narrow = panes.bounds(810., 600., true, false, false);
+        assert!(!panes.fit_review(&mut narrow, 810.));
+        assert_eq!(narrow.right, 810.);
+    }
+
     #[test]
     fn dragging_stops_on_release_and_respects_editor_space() {
         let mut p = Panes::default();

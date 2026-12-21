@@ -33,6 +33,7 @@ impl Workbench {
                     | Theme
                     | Bigger
                     | Smaller
+                    | ResetZoom
                     | Shell
                     | NewTerminal
                     | PreviousTerminal
@@ -189,6 +190,7 @@ impl Workbench {
             Theme => self.session.light = !self.session.light,
             Bigger => self.session.zoom(1),
             Smaller => self.session.zoom(-1),
+            ResetZoom => self.session.font_size = slate_editor::Session::DEFAULT_FONT_SIZE,
             Settings => self.panel = Panel::Settings,
             Sidebar => self.sidebar = !self.sidebar,
             ResetPanels => self.panes = Default::default(),

@@ -62,6 +62,7 @@ commands! {
     ResetPanels,"View","Reset panel sizes","";
     Bigger,"View","Zoom in","Ctrl+=";
     Smaller,"View","Zoom out","Ctrl+-";
+    ResetZoom,"View","Reset zoom","Ctrl+0";
     Compare,"View","Compare with previous tab","Alt+D";
     Clipboard,"View","Compare with clipboard","";
     Semantic,"View","Semantic JSON / XML comparison","";

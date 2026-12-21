@@ -77,7 +77,10 @@ pub const SERVERS: &[Server] = &[
         "C++",
         "clangd",
         &[],
-        &["cpp", "cc", "cxx", "hpp", "hxx", "hh"],
+        &[
+            "cpp", "cc", "cxx", "c++", "cppm", "ccm", "cxxm", "ixx", "mpp", "hpp", "hxx", "hh",
+            "h++", "ipp", "tpp", "inl"
+        ],
         &["cmakelists.txt", "compile_commands.json"]
     ),
     server!("c", "C", "clangd", &[], &["c", "h"], &[]),

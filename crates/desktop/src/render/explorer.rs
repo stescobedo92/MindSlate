@@ -110,7 +110,9 @@ impl Workbench {
         let names = if self.scan.as_ref().is_some_and(|s| !s.names_ready) {
             "Finding files…".into()
         } else {
-            format!("{} files      Ctrl + P", self.index.files.len())
+            let count = self.index.files.len();
+            let unit = if count == 1 { "file" } else { "files" };
+            format!("{count} {unit}      Ctrl + P")
         };
         self.button(
             c,
@@ -122,7 +124,9 @@ impl Workbench {
         let symbols = if self.scan.is_some() {
             "Indexing symbols…".into()
         } else {
-            format!("{} symbols      Ctrl + T", self.index.symbols.len())
+            let count = self.index.symbols.len();
+            let unit = if count == 1 { "symbol" } else { "symbols" };
+            format!("{count} {unit}      Ctrl + T")
         };
         self.button(
             c,

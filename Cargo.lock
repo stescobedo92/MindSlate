@@ -2848,7 +2848,7 @@ dependencies = [
 
 [[package]]
 name = "mindslate"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2867,6 +2867,7 @@ dependencies = [
  "syntect",
  "unicode-width",
  "warpui",
+ "windows-sys 0.61.2",
  "winresource",
 ]
 
@@ -4774,7 +4775,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "slate-editor"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "ignore",
@@ -4788,7 +4789,7 @@ dependencies = [
 
 [[package]]
 name = "slate-formats"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "csv",
@@ -4802,7 +4803,7 @@ dependencies = [
 
 [[package]]
 name = "slate-services"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "dunce",

@@ -184,6 +184,7 @@ pub struct Session {
     pub font_size: u8,
 }
 impl Session {
+    pub const DEFAULT_FONT_SIZE: u8 = 15;
     fn file(root: &Path) -> Result<PathBuf> {
         let mut hash = DefaultHasher::new();
         root.hash(&mut hash);
@@ -210,7 +211,7 @@ impl Session {
             .filter(|s| s.root == root)
             .unwrap_or_else(|| Self {
                 root: root.to_owned(),
-                font_size: 15,
+                font_size: Self::DEFAULT_FONT_SIZE,
                 ..Default::default()
             });
         session.zoom(0);
