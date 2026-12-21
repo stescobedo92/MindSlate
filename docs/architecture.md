@@ -35,7 +35,9 @@ To add a command, register its group, English title and binding in `commands.rs`
 
 [Icons](../crates/desktop/src/icons.rs) are embedded SVG masks painted with theme colors by WarpUI. [Pane geometry](../crates/desktop/src/panes.rs) computes widths and heights as fractions of the available area. A drag belongs to one divider until release. Double-click resets that divider. The window stores these ratios in memory. The editor and inspectors keep minimum widths, and the explorer hides below 640 logical pixels.
 
-Only the visible segment of each source row is drawn. Highlighting starts at the top of the viewport, so multiline constructs that start off screen may have incomplete context. Scalar positions, display widths and UTF-16 offsets are distinct. Tabs display as four spaces. Grapheme-aware navigation and full bidirectional layout need additional work.
+The [theme families](../crates/desktop/src/themes.rs) pair four sets of light and dark palettes with Syntect scope selectors. The session stores the family separately from its light flag to keep older sessions readable. [Grammar selection](../crates/desktop/src/languages.rs) maps XML-based solution and project files independently of the language server. TypeScript and JSX use the bundled JavaScript grammar.
+
+The [viewport cache](../crates/desktop/src/render/syntax.rs) invalidates on tab, revision, extension, viewport or theme changes. Only the visible segment of each source row is drawn. For context the lexer reads up to 32 preceding rows and 2,048 preceding characters of a horizontally scrolled line. Longer multiline constructs can have incomplete context. Scalar positions, display widths and UTF-16 offsets are distinct. Tabs display as four spaces. Grapheme-aware navigation and full bidirectional layout need additional work.
 
 ### File and session lifecycle
 
@@ -71,6 +73,12 @@ Formatting changes the buffer. Validation runs the parser without replacing it. 
 YAML conversions support JSON-compatible data. Compact YAML is emitted as JSON. CSV uses commas and consistent record widths. SQL uses a generic dialect and parsed statements. YAML and SQL rewrites can discard comments. XML formatting preserves input when it detects mixed content. XML comparison uses expanded names, ordered children and sorted attributes, ignoring comments and whitespace-only text.
 
 The Markdown pane derives preview rows from source lines and shares the editor's scroll origin. It never executes HTML or downloads images. Fenced code, headings and tasks are supported. Wiki navigation resolves the first link on the line to an indexed Markdown or text file by stem.
+
+### Completion at the caret
+
+The [completion list](../crates/desktop/src/completion.rs) opens after two identifier characters, a member access operator or the start of an XML or HTML tag. Ctrl+Space also requests it explicitly. The [local provider](../crates/desktop/src/completion/words.rs) matches language keywords and nearby words within a bounded window around the cursor. The [popup](../crates/desktop/src/render/completion.rs) stays inside the editor and moves above the caret near the bottom edge.
+
+A separate request ID ties each server reply to the current revision and cursor. Tab changes and dismissal drop that ID. Automatic requests wait for document synchronization. Matching server entries take priority over local duplicates. The client accepts plain text and single-line replacement ranges containing the cursor. Ropey converts UTF-16 positions and rejects surrogate splits. An accepted edit and its cursor movement undo together. Snippets, completion commands and additional import edits are unsupported.
 
 ### Language servers
 
@@ -116,7 +124,19 @@ The editor reads the tracked file from HEAD, normalizes CRLF and computes margin
 
 Each [terminal tab](../crates/desktop/src/terminals.rs) owns a `portable-pty` process, a `vt100` screen and 1,500 scrollback rows. The initial 110 columns and 10 rows adjust to the visible panel. The window polls background tabs even when minimized. Finished sessions retain their last screen. Closing a tab drops its process and output. On Windows the launcher passes a conventional drive path to CMD when the canonical path has a safe equivalent. ConPTY cursor requests can span reads. Each response is written as a single report. The [style decoder](../crates/services/src/terminal/style.rs) preserves cell columns, indexed and RGB color, inverse video and underline. The renderer measures its own terminal font, prefers supported Nerd Font families and uses simplified separators if glyphs are missing. PowerShell, CMD and WSL require the corresponding executables. Windows prefers `pwsh.exe` and falls back to `powershell.exe`. Other hosts default to `/bin/sh`. Interactive PowerShell loads the user's profile. Running a `.ps1` file uses `-NoProfile`. A missing Oh My Posh configuration file must be repaired in the shell profile.
 
-The runner requires saved files. It invokes Python, Node, Go, PHP, PowerShell, Bash or `cargo run` with arguments passed directly. TypeScript needs a compatible Node runtime. Rust runs from the enclosing Cargo project. Error links recognize common `path:line` and Python traceback forms. Navigation is restricted to files within the workspace.
+### Running the active file
+
+The [runner](../crates/services/src/terminal/runner.rs) checks the actual path and resolves an executable on PATH. [Availability](../crates/desktop/src/run.rs) checks run off the UI thread on activation, save and F5. Switching tabs drops the old receiver. Pending, missing, unsupported and dirty files cannot start a process through the toolbar, command palette or Ctrl+F5. Undoing all edits restores eligibility. Launch rechecks the file and runtime and passes arguments directly.
+
+| Files | Command |
+| --- | --- |
+| `.py` | Python on Windows or Python 3 on other hosts |
+| `.js`, `.mjs`, `.cjs`, `.ts` | Node. TypeScript needs a compatible runtime. Declaration files are excluded. |
+| `.go` | `go run` for a file in package main. The check looks for the package declaration in the first 64 KiB. Test files are excluded. |
+| `.php`, `.sh`, `.ps1` | PHP, Bash or PowerShell with `-NoProfile -File` |
+| `.rs` | `cargo run` in the enclosing Cargo project |
+
+Preflight does not compile or evaluate the source. The runtime reports missing entry points, incompatible versions and build errors in the terminal. Error links recognize common `path:line` and Python traceback forms. Navigation is restricted to files within the workspace.
 
 ## Verification and distribution
 

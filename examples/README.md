@@ -6,6 +6,34 @@ These Windows captures use the native editor and [sample workspace](workspace). 
 cargo run --locked -p mindslate -- examples/workspace examples/workspace/Notebook.md examples/workspace/staging.json examples/workspace/production.json examples/workspace/main.go
 ```
 
+## MindSlate 0.1.5
+
+### Run availability
+
+Open [ReadingList.slnx](ReadingList/ReadingList.slnx) in the sample folder. The editor highlights the XML tags, attributes and values. Hover over **Run** for an explanation of the disabled control. A C# workspace server can be ready while the solution itself remains a non-runnable document.
+
+![A solution in VS Code Dark+ with the disabled Run tooltip](screenshots/run-disabled.png)
+
+With Go installed, open [main.go](workspace/main.go). Edit the file to disable **Run**. Undo the edit or save the file, then click **Run** to list the pending tasks in a new terminal.
+
+![The Go sample after execution in Visual Studio Light](screenshots/run-enabled.png)
+
+### Color presets
+
+Choose **View → Editor color theme** or press **Ctrl+Alt+T**. Search for a name, inspect the token samples and press Enter. **Ctrl+Shift+L** switches variants within the selected family. Reopen the folder to restore the selection.
+
+![Color preset picker with syntax samples](screenshots/editor-themes.png)
+
+![The C# sample in Darcula](screenshots/editor-darcula.png)
+
+### Completion at the caret
+
+Open [Program.cs](ReadingList/Program.cs) in the ReadingList folder with the C# server running. Type `catalog.` on the blank line above the loop. Choose **Add** with Tab, then undo once. The cursor returns to the end of `catalog.`. The unfinished statement may briefly produce diagnostics.
+
+![Member suggestions from the C# server at the caret](screenshots/editor-complete.png)
+
+Without a server, type `pri` in a C# document to suggest `private`. Use **Ctrl+Space** to request suggestions manually. Press Esc to dismiss them without closing a side panel.
+
 ## MindSlate 0.1.4
 
 ### Closing the editor

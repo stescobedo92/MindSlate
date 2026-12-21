@@ -20,7 +20,7 @@ cd MindSlate
 cargo run --locked -p mindslate -- examples/workspace examples/workspace/Notebook.md
 ```
 
-Press **Ctrl+Shift+V** to preview the notebook. Click a task in the preview to update its checkbox. With the cursor on a line containing `[[Roadmap]]`, press **Ctrl+Enter** to open that note. **Ctrl+Shift+L** switches between light and dark themes.
+Press **Ctrl+Shift+V** to preview the notebook. Click a task in the preview to update its checkbox. With the cursor on a line containing `[[Roadmap]]`, press **Ctrl+Enter** to open that note. **Ctrl+Shift+L** switches between light and dark variants. Use **View → Editor color theme** (**Ctrl+Alt+T**) to choose a MindSlate, Darcula, VS Code or Visual Studio style for this workspace.
 
 ![The editable notebook beside its synchronized light theme preview](examples/screenshots/markdown-light.png)
 
@@ -49,6 +49,7 @@ Press **Ctrl+Shift+P** and type part of a command name. Try `sort lines`, `remov
 | Compare with the tab to the left | Alt+D |
 | Format the current data file | Ctrl+Shift+I |
 | Toggle the sidebar or refresh the index | Ctrl+B or F5 |
+| Choose an editor color theme | Ctrl+Alt+T |
 | Complete a word or request parameter hints | Ctrl+Space or Ctrl+Shift+Space |
 | Go to definition, find references or rename | F12, Shift+F12 or Ctrl+Shift+F2 |
 | Show or hide terminals, create a terminal, run a saved file | Ctrl+backtick, Ctrl+Shift+backtick, Ctrl+F5 |
@@ -70,8 +71,8 @@ In the document search bar, **Enter** in the first field advances to the next ma
 
 - **Data** includes JSON and XML trees, an editable CSV table, syntax checks and formatting for JSON, XML, YAML, CSV and SQL. Extract `$.editor.theme` or `/editor/theme` from the sample JSON. Conversions to YAML and CSV open a new buffer. Check the [format limitations](docs/architecture.md#structured-files) before saving.
 - **Git** opens from the branch indicator in the status bar, **Git → Source Control** or **Ctrl+Shift+G**. Clone or initialize a repository, add an origin, fetch, pull, push, stage, unstage and commit. Use **Branches** to switch, create, rename, merge or delete a merged local branch. **History** shows patches, cherry-pick and revert. **Stashes** supports preview, apply and drop. Pull only fast-forwards. Inspect divergent histories before choosing a merge. Git must be available on PATH. Hover over an icon for its action. The top row contains Clone and, for repositories with a remote, Fetch, Pull and Push. The four icons below open Changes, Branches, History and Stashes.
-- **Code → Language servers** and the LSP status button open the [server list](docs/architecture.md#language-servers). Installed servers start automatically for recognized files and projects. Disable an individual language, pause startup for the project or refresh the list after installing a tool. Source files, solutions and project files have distinct icons even when a server is missing. Local word completion and text navigation are available without a server.
-- **Run** opens each shell or saved script in its own terminal tab. Minimize keeps sessions running. Closing a tab ends the session. Windows prefers PowerShell 7 and loads the interactive profile. For Oh My Posh, configure that profile with an existing theme and install a supported Nerd Font such as FiraCode Nerd Font Mono. [Try the sample prompt](examples/ReadingList/Preview.ps1).
+- **Code → Language servers** and the LSP status button open the [server list](docs/architecture.md#language-servers). Installed servers start automatically for recognized files and projects. Disable an individual language, pause startup for the project or refresh the list after installing a tool. Source files, solutions and project files have distinct icons even when a server is missing. Type two letters or a member access such as `catalog.` to see suggestions by the caret. Use ↑/↓ to select, Tab or Enter to accept and Esc to dismiss. **Code → Disable automatic suggestions** keeps **Ctrl+Space** available. Local words and keywords work without a server. [Try the C# example](examples/README.md#completion-at-the-caret).
+- **Run** is enabled for saved, supported files with an available runtime. Hover over a disabled button to see why. Solutions such as `.slnx` use XML highlighting and stay inactive. [See supported runners](docs/architecture.md#running-the-active-file). Each shell or script gets its own terminal tab. Minimize keeps sessions running. Closing a tab ends the session. Windows prefers PowerShell 7 and loads the interactive profile. For Oh My Posh, configure that profile with an existing theme and install a supported Nerd Font such as FiraCode Nerd Font Mono. [Try the sample prompt](examples/ReadingList/Preview.ps1).
 
 If GitHub refuses an SSH public key, MindSlate can retry the same operation once over HTTPS through Git's configured credential helper. The original SSH URL stays in place. Private repositories require an account with access. See [Git recovery and icons](examples/README.md#source-control-icons) for the panel and [transport rules](docs/architecture.md#git-and-processes) for the limits.
 

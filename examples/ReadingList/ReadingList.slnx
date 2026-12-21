@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="ReadingList.csproj" />
+  </Folder>
+  <Folder Name="/scripts/">
+    <File Path="Preview.ps1" />
+    <File Path="Slate.omp.json" />
+  </Folder>
+</Solution>
