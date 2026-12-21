@@ -6,6 +6,40 @@ These Windows captures use the native editor and [sample workspace](workspace). 
 cargo run --locked -p mindslate -- examples/workspace examples/workspace/Notebook.md examples/workspace/staging.json examples/workspace/production.json examples/workspace/main.go
 ```
 
+## MindSlate 0.1.7
+
+### C++ file icons
+
+Open the [Gauge sample](Gauge) and select [main.cpp](Gauge/main.cpp) and [gauge.hpp](Gauge/gauge.hpp). The C++ source icon is blue and the header uses the theme accent. The CMake file has a project icon. The C++ language server is optional.
+
+![C++ icons in the explorer and tabs without clangd installed](screenshots/cpp-icons.png)
+
+### Compare from Changes
+
+Use a separate copy of [Gauge](Gauge) in a temporary Git repository. Commit the four sample files. In [gauge.cpp](Gauge/gauge.cpp), change `< 15` to `< 18` and stage the file. Then replace `< 18` with `<= 20` and `== 100` with `>= 95`. Save the file and leave both edits unstaged.
+
+Press **Ctrl+Shift+G** and click **gauge.cpp**. The index contains 18 and the working file contains 20. Up and Down select a block. Left and Right move both columns horizontally. **Open file** goes to the selected change in the editable tab.
+
+![Two unstaged changes in gauge.cpp beside Source Control](screenshots/cpp-compare.png)
+
+The two-column icon on the **MM** row selects the staged comparison. Only the threshold change from 15 to 18 appears.
+
+![HEAD and the index differ in one staged block](screenshots/cpp-staged.png)
+
+Add a new `display.hpp` file in the same copy and select it from Changes. The left side is empty.
+
+![New C++ header with every line marked as an addition](screenshots/cpp-new.png)
+
+In [main.cpp](Gauge/main.cpp), insert a blank line after the first include. Click its **Unsaved** row to review the edit without writing it. Press **Esc** to return to the editor.
+
+![Light theme showing a change that only exists in the open tab](screenshots/cpp-unsaved.png)
+
+### Zoom in a comparison
+
+Hold **Ctrl** and scroll up three steps from the default size. Both columns grow and the status bar reads 120%. Scroll down to reduce the size or click the percentage to return to 100%. **Ctrl+0** also resets the size.
+
+![Zoom at 120 percent in the light comparison view](screenshots/cpp-compare-zoom.png)
+
 ## MindSlate 0.1.6
 
 ### Live Git changes
@@ -22,7 +56,7 @@ Stage the project file, change [Book.cs](ReadingList/Book.cs) in a separate edit
 
 ![Two unsaved buffers and one externally changed file in a three-file list](screenshots/git-multi.png)
 
-Click **Catalog.cs** in Changes, switch to the light theme and save that row. The new edit in **ReadingList.csproj** remains unsaved.
+Click **Catalog.cs** in Changes, press Esc to leave the comparison, switch to the light theme and save that row. The new edit in **ReadingList.csproj** remains unsaved.
 
 ![Light theme after saving Catalog.cs with the project file still unsaved](screenshots/git-row-saved.png)
 

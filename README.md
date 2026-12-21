@@ -43,7 +43,8 @@ Press **Ctrl+Shift+P** and type part of a command name. Try `sort lines`, `remov
 | Find, next match or previous match | Ctrl+F, F3 or Shift+F3 |
 | Open Replace, replace the current match or replace all | Ctrl+H, Enter in the replacement field or Ctrl+Alt+Enter |
 | Open Source Control | Ctrl+Shift+G |
-| Zoom the editor in or out | Ctrl+mouse wheel up or down, Ctrl+= or Ctrl+- |
+| Zoom the editor and comparison | Ctrl+mouse wheel up or down, Ctrl+= or Ctrl+- |
+| Reset zoom to 100% | Ctrl+0 or click the zoom percentage |
 | Search a folder or review replacements | Ctrl+Shift+F or Ctrl+Shift+H |
 | Jump to a line or toggle a bookmark | Ctrl+G or Ctrl+F2 |
 | Record or replay an editing macro | Ctrl+Shift+R or Ctrl+Shift+M |
@@ -55,7 +56,7 @@ Press **Ctrl+Shift+P** and type part of a command name. Try `sort lines`, `remov
 | Go to definition, find references or rename | F12, Shift+F12 or Ctrl+Shift+F2 |
 | Show or hide terminals, create a terminal, run a saved file | Ctrl+backtick, Ctrl+Shift+backtick, Ctrl+F5 |
 
-Hold **Ctrl** and scroll up to enlarge the editor text or down to shrink it. The [zoom examples](examples/README.md#mouse-wheel-zoom) show how the same project looks at two sizes. MindSlate remembers the size for each project.
+Hold **Ctrl** and scroll up to enlarge the editor text or down to shrink it. The status bar shows the current percentage. Press **Ctrl+0** to reset it. The [zoom examples](examples/README.md#mouse-wheel-zoom) show how the same project looks at two sizes. MindSlate remembers the size for each project.
 
 The [command registry](crates/desktop/src/commands.rs) lists every menu action and key binding.
 
@@ -77,7 +78,11 @@ In the document search bar, **Enter** in the first field advances to the next ma
 - **Code → Language servers** and the LSP status button open the [server list](docs/architecture.md#language-servers). Installed servers start automatically for recognized files and projects. Disable an individual language, pause startup for the project or refresh the list after installing a tool. Source files, solutions and project files have distinct icons even when a server is missing. Type two letters or a member access such as `catalog.` to see suggestions by the caret. Use ↑/↓ to select, Tab or Enter to accept and Esc to dismiss. **Code → Disable automatic suggestions** keeps **Ctrl+Space** available. Local words and keywords work without a server. [Try the C# example](examples/README.md#completion-at-the-caret).
 - **Run** is enabled for saved, supported files with an available runtime. Hover over a disabled button to see why. Solutions such as `.slnx` use XML highlighting and stay inactive. [See supported runners](docs/architecture.md#running-the-active-file). Each shell or script gets its own terminal tab. Minimize keeps sessions running. Closing a tab ends the session. Windows prefers PowerShell 7 and loads the interactive profile. For Oh My Posh, configure that profile with an existing theme and install a supported Nerd Font such as FiraCode Nerd Font Mono. [Try the sample prompt](examples/ReadingList/Preview.ps1).
 
-**Changes** lists unsaved edits alongside staged, unstaged and untracked files. The branch counter and panel count each path once, including edits in other tabs. Click an **Unsaved** row to focus the tab or its disk icon to save just that document. Saving leaves staging up to you. Changes made by other tools appear automatically while the list is open. See the [live Git examples](examples/README.md#live-git-changes).
+**Changes** lists unsaved edits alongside staged, unstaged and untracked files. The branch counter and panel count each path once, including edits in other tabs. Click a file name to open its tab and compare both versions side by side. The disk icon saves just that document. Saving leaves staging up to you. Changes made by other tools appear automatically while the list is open. See the [live Git examples](examples/README.md#live-git-changes).
+
+**Review a Git change** by selecting its row. The comparison shows the index on the left and the working file or unsaved buffer on the right. For a staged file, the comparison button shows **HEAD → Index**. Use Up and Down to navigate changes, Left and Right to scroll both columns, and **Open file** to edit at the selected change. **Esc** returns to Changes. See the [C++ walkthrough](examples/README.md#compare-from-changes).
+
+C++ source files and headers have distinct colors in the explorer, tabs, language list and Source Control. Their icons work even when the optional `clangd` server is unavailable.
 
 If GitHub refuses an SSH public key, MindSlate can retry the same operation once over HTTPS through Git's configured credential helper. The original SSH URL stays in place. Private repositories require an account with access. See [Git recovery and icons](examples/README.md#source-control-icons) for the panel and [transport rules](docs/architecture.md#git-and-processes) for the limits.
 
