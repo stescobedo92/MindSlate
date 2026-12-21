@@ -47,6 +47,64 @@ fn github_https_recovery_keeps_the_ssh_remote() -> Result<()> {
 }
 
 #[test]
+fn open_files_follow_git_scope_and_external_edits_are_visible() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?.join("project");
+    let nested = root.join("src");
+    fs::create_dir_all(&nested)?;
+    Init.execute(&root)?;
+    identity(&root);
+    let tracked = nested.join("a [test].log");
+    let ignored = nested.join("ignore.log");
+    let untracked = nested.join("new file.cs");
+    let outside = temp.path().join("outside.cs");
+    fs::write(&tracked, "base\n")?;
+    Stage(None).execute(&root)?;
+    Commit("Track a file before adding an ignore rule".into()).execute(&root)?;
+    fs::write(root.join(".gitignore"), "*.log\n")?;
+    for file in [&ignored, &untracked, &outside] {
+        fs::write(file, "new\n")?;
+    }
+
+    let repo = Repository::read(&nested, false)?;
+    let visible = repo.editor_files(&[
+        tracked.clone(),
+        ignored,
+        untracked.clone(),
+        outside,
+        root.join(".git/HEAD"),
+        root.join("../outside.cs"),
+    ])?;
+    assert_eq!(visible.len(), 2);
+    assert_eq!(visible[&tracked], "src/a [test].log");
+    assert_eq!(visible[&untracked], "src/new file.cs");
+    assert!(repo.editor_files(&[])?.is_empty());
+    assert!(
+        !repo
+            .status
+            .changes
+            .iter()
+            .any(|c| c.path == visible[&tracked])
+    );
+    fs::write(&tracked, "external\n")?;
+    let status = Repository::read_status(&repo.root)?;
+    let modified = status
+        .changes
+        .iter()
+        .find(|c| c.path == visible[&tracked])
+        .unwrap();
+    assert!(modified.unstaged() && !modified.staged());
+    fs::write(&tracked, "base\n")?;
+    assert!(
+        !Repository::read_status(&repo.root)?
+            .changes
+            .iter()
+            .any(|c| c.path == visible[&tracked])
+    );
+    Ok(())
+}
+
+#[test]
 fn repository_workflow_and_conflict_recovery() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let first = dir.path().join("first");

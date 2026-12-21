@@ -187,8 +187,8 @@ impl Workbench {
                 self.prompt = Some(p);
             }
             Theme => self.session.light = !self.session.light,
-            Bigger => self.session.font_size = (self.session.font_size + 1).min(26),
-            Smaller => self.session.font_size = (self.session.font_size - 1).max(11),
+            Bigger => self.session.zoom(1),
+            Smaller => self.session.zoom(-1),
             Settings => self.panel = Panel::Settings,
             Sidebar => self.sidebar = !self.sidebar,
             ResetPanels => self.panes = Default::default(),

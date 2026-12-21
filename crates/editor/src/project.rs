@@ -197,8 +197,13 @@ impl Session {
             .join(".mindslate")
             .join(format!("{:016x}.json", hash.finish())))
     }
+    /// Keyboard and wheel zoom share the same project setting and bounds.
+    pub fn zoom(&mut self, steps: i8) {
+        self.font_size = self.font_size.saturating_add_signed(steps).clamp(11, 26);
+    }
+
     pub fn load(root: &Path) -> Self {
-        Self::file(root)
+        let mut session = Self::file(root)
             .ok()
             .and_then(|p| fs::read(p).ok())
             .and_then(|s| serde_json::from_slice::<Self>(&s).ok())
@@ -207,7 +212,9 @@ impl Session {
                 root: root.to_owned(),
                 font_size: 15,
                 ..Default::default()
-            })
+            });
+        session.zoom(0);
+        session
     }
     pub fn persist(&self) -> Result<()> {
         let path = Self::file(&self.root)?;
@@ -233,6 +240,24 @@ mod tests {
             serde_json::from_slice(&serde_json::to_vec(&session).unwrap()).unwrap();
         assert!(restored.light && restored.manual_completion);
         assert_eq!(restored.scheme, ColorScheme::VsCode);
+    }
+
+    #[test]
+    fn zoom_handles_large_steps_and_persists_the_bounded_size() {
+        let mut session = Session {
+            font_size: 15,
+            ..Session::default()
+        };
+        session.zoom(1);
+        assert_eq!(session.font_size, 16);
+        session.zoom(-1);
+        assert_eq!(session.font_size, 15);
+        session.zoom(i8::MIN);
+        assert_eq!(session.font_size, 11);
+        session.zoom(i8::MAX);
+        let restored: Session =
+            serde_json::from_slice(&serde_json::to_vec(&session).unwrap()).unwrap();
+        assert_eq!(restored.font_size, 26);
     }
 
     #[test]

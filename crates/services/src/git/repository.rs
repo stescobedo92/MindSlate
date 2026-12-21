@@ -3,9 +3,10 @@
 //! file names cannot create an action for another file.
 use super::{run, transport::network};
 use anyhow::{Context, Result, bail, ensure};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Status {
     pub branch: String,
     pub upstream: String,
@@ -16,7 +17,7 @@ pub struct Status {
     pub changes: Vec<Change>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
     pub path: String,
     pub xy: String,
@@ -96,12 +97,63 @@ pub struct Revision {
 }
 
 impl Repository {
-    /// Skip expensive details until the user opens Source Control.
-    pub fn read(folder: &Path, details: bool) -> Result<Self> {
-        let path = run(folder, &["rev-parse", "--show-toplevel"])?;
-        let root = Path::new(path.trim_end_matches(['\r', '\n'])).canonicalize()?;
-        let status = parse_status(&run(
-            &root,
+    /// Select tracked and non-ignored open files using Git's own ignore rules.
+    /// Inputs are canonical document paths. The returned names match porcelain
+    /// status, even for a workspace opened below the repository root.
+    pub fn editor_files(&self, paths: &[PathBuf]) -> Result<BTreeMap<PathBuf, String>> {
+        let mut files = BTreeMap::new();
+        for path in paths {
+            let Ok(relative) = path.strip_prefix(&self.root) else {
+                continue;
+            };
+            if relative.as_os_str().is_empty() || !relative.components().all(|part| {
+                matches!(part, Component::Normal(s) if !s.eq_ignore_ascii_case(std::ffi::OsStr::new(".git")))
+            }) {
+                continue;
+            }
+            if let Some(name) = relative.to_str() {
+                files.insert(path.clone(), name.replace(std::path::MAIN_SEPARATOR, "/"));
+            }
+        }
+        let mut listed = HashSet::new();
+        const ARG_BUDGET: usize = 24_000;
+        let mut args = vec![
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+        ];
+        let options = args.len();
+        let mut bytes = 0;
+        let mut collect = |args: &[&str]| -> Result<()> {
+            let names = run(&self.root, args)?;
+            listed.extend(names.split_terminator('\0').map(str::to_owned));
+            Ok(())
+        };
+        for name in files.values() {
+            // Bound the command line on Windows, including quoting overhead.
+            let size = name.len() + 3;
+            if bytes + size > ARG_BUDGET && args.len() > options {
+                collect(&args)?;
+                args.truncate(options);
+                bytes = 0;
+            }
+            args.push(name);
+            bytes += size;
+        }
+        if args.len() > options {
+            collect(&args)?;
+        }
+        files.retain(|_, name| listed.contains(name));
+        Ok(files)
+    }
+
+    /// Lightweight poll for changes made by a separate process.
+    pub fn read_status(root: &Path) -> Result<Status> {
+        parse_status(&run(
+            root,
             &[
                 "status",
                 "--porcelain=v2",
@@ -110,7 +162,14 @@ impl Repository {
                 "-z",
                 "--untracked-files=all",
             ],
-        )?)?;
+        )?)
+    }
+
+    /// Skip expensive details until the user opens Source Control.
+    pub fn read(folder: &Path, details: bool) -> Result<Self> {
+        let path = run(folder, &["rev-parse", "--show-toplevel"])?;
+        let root = Path::new(path.trim_end_matches(['\r', '\n'])).canonicalize()?;
+        let status = Self::read_status(&root)?;
         let mut repo = Self {
             status,
             root,

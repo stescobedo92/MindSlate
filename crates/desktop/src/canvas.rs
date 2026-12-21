@@ -15,6 +15,9 @@ use warpui::{
     scene::Radius,
 };
 
+mod wheel;
+pub use wheel::Wheel;
+
 #[derive(Debug, Clone)]
 pub enum Action {
     Disabled,
@@ -36,6 +39,7 @@ pub enum Action {
     Pick(usize),
     Click(f32, f32, bool, u32),
     Scroll(f32, f32, isize),
+    Zoom(i8),
     Escape,
     Regex,
     Case,
@@ -311,10 +315,20 @@ impl Element for Surface {
                 Action::Hover(i)
             }
             Event::ScrollWheel {
-                position, delta, ..
+                position,
+                delta,
+                precise,
+                modifiers,
             } => {
-                let p = *position - origin;
-                Action::Scroll(p.x(), p.y(), if delta.y() > 0. { -3 } else { 3 })
+                let Some(action) = self.state.borrow_mut().wheel.action(
+                    *position - origin,
+                    delta.y(),
+                    *precise,
+                    modifiers.ctrl,
+                ) else {
+                    return false;
+                };
+                action
             }
             _ => return false,
         };

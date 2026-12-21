@@ -293,7 +293,8 @@ impl Workbench {
         let font = self.session.font_size as f32;
         let step = (font * 1.58).ceil();
         let cell = font * self.fonts.advance;
-        let resized = self.layout.editor_top != editor_top
+        let resized = self.layout.step != step
+            || self.layout.editor_top != editor_top
             || self.layout.width != w
             || self.layout.height != h
             || self.layout.end != end

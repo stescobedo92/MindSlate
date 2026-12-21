@@ -29,7 +29,7 @@ impl Workbench {
             return;
         };
         let status = &repo.status;
-        let count = status.changes.len();
+        let count = self.source.change_count();
         let short = if count == 0 {
             String::new()
         } else {
@@ -238,7 +238,8 @@ impl Workbench {
             controls.push(Tool::command(ico::ABORT, Cmd::GitAbort));
         }
         let left = toolbar(c, p, right, top, controls);
-        let heading = if state.page == Page::Detail || left - x < 110. {
+        let checking = state.page == Page::Changes && state.len() == 0 && state.checking_changes();
+        let heading = if checking || state.page == Page::Detail || left - x < 110. {
             title.to_owned()
         } else {
             format!("{title}   ·   {}", state.len())
@@ -283,6 +284,7 @@ impl Workbench {
         }
         if state.len() == 0 && top + 24. <= bottom {
             let label = match state.page {
+                Page::Changes if checking => "Checking for changes…",
                 Page::Changes => "Working tree clean",
                 Page::Branches => "No branches yet",
                 Page::Stashes => "No stashed changes",
@@ -299,7 +301,7 @@ impl Workbench {
         let right = x + w - 9.;
         let page = self.source.page;
         for i in self.panel_top..self.source.len() {
-            let compact = w < 285.;
+            let compact = w < 285. || (page == Page::Changes && w < 350.);
             let h = match page {
                 Page::Detail => 22.,
                 Page::History => 59.,
@@ -319,60 +321,85 @@ impl Workbench {
             let name_width = |left: f32| if compact { w - 54. } else { left - x - 48. };
             match page {
                 Page::Changes => {
-                    let change = &repo.status.changes[i];
-                    let name = &change.path;
-                    let fg = if change.conflict {
-                        p.red
-                    } else if change.unstaged() {
-                        p.orange
-                    } else {
-                        p.accent
+                    let Some(row) = self.source.change(i) else {
+                        break;
                     };
-                    let action = if change.xy.contains('D') {
-                        execute(Op::Patch(name.clone(), change.staged()))
+                    let name = row.name;
+                    let mut tools = Vec::new();
+                    let action = if let Some(path) = row.buffer {
+                        tools.push(Tool {
+                            icon: ico::SAVE,
+                            tip: "Save file",
+                            action: Action::Git(Control::Save(path.clone())),
+                        });
+                        Action::Git(Control::Focus(path.clone()))
+                    } else if let Some(change) = row.disk.filter(|c| c.xy.contains('D')) {
+                        execute(Op::Patch(name.into(), change.staged()))
                     } else {
-                        Action::Git(Control::Open(name.clone()))
+                        Action::Git(Control::Open(name.into()))
                     };
                     row_target(c, action);
-                    let mut tools = Vec::new();
-                    if change.xy != "??" {
-                        tools.push(Tool::operation(
-                            ico::DIFF,
-                            "Show diff",
-                            Op::Patch(name.clone(), !change.unstaged()),
-                        ));
-                    }
-                    if change.unstaged() {
-                        tools.push(Tool::operation(
-                            ico::PLUS,
-                            "Stage file",
-                            Op::Stage(Some(name.clone())),
-                        ));
-                    }
-                    if change.staged() {
-                        tools.push(Tool::operation(
-                            ico::MINIMIZE,
-                            "Unstage file",
-                            Op::Unstage(Some(name.clone())),
-                        ));
+                    if let Some(change) = row.disk {
+                        if change.xy != "??" {
+                            tools.push(Tool::operation(
+                                ico::DIFF,
+                                "Show Git diff on disk",
+                                Op::Patch(name.into(), !change.unstaged()),
+                            ));
+                        }
+                        if change.unstaged() && row.buffer.is_none() {
+                            tools.push(Tool::operation(
+                                ico::PLUS,
+                                "Stage file",
+                                Op::Stage(Some(name.into())),
+                            ));
+                        }
+                        if change.staged() {
+                            tools.push(Tool::operation(
+                                ico::MINIMIZE,
+                                "Unstage file",
+                                Op::Unstage(Some(name.into())),
+                            ));
+                        }
                     }
                     let left = toolbar(c, p, right, top, tools);
                     let (icon, tint) = path_icon(std::path::Path::new(name), p);
                     c.icon(x + 15., y + 9., 16., icon, tint);
-                    let badge = if compact { right - 24. } else { left - 27. };
+                    let mut edge = if compact { right } else { left - 3. };
+                    if let Some(change) = row.disk {
+                        let fg = if change.conflict {
+                            p.red
+                        } else if change.unstaged() {
+                            p.orange
+                        } else {
+                            p.accent
+                        };
+                        edge -= 24.;
+                        c.label(
+                            [edge, y + 8., 24.],
+                            change.xy.replace('.', ""),
+                            self.fonts.mono,
+                            12.,
+                            fg,
+                        );
+                    }
+                    if row.buffer.is_some() {
+                        edge -= 72.;
+                        c.rounded([edge, y + 6., 64., 22.], p.edge, 5.);
+                        c.label(
+                            [edge + 8., y + 8., 55.],
+                            "Unsaved",
+                            self.fonts.ui,
+                            12.,
+                            p.orange,
+                        );
+                    }
                     c.label(
-                        [x + 39., y + 7., badge - x - 43.],
+                        [x + 39., y + 7., edge - x - 43.],
                         name,
                         self.fonts.ui,
                         13.,
                         p.fg,
-                    );
-                    c.label(
-                        [badge, y + 8., 24.],
-                        change.xy.replace('.', ""),
-                        self.fonts.mono,
-                        12.,
-                        fg,
                     );
                 }
                 Page::Branches => {

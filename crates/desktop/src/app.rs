@@ -2,7 +2,7 @@
 //! workbench. Reopening a folder drops its receivers and service handles.
 use crate::{
     Editor,
-    canvas::{Action, Fonts},
+    canvas::{Action, Fonts, Wheel},
     commands::{Cmd, shortcut},
 };
 use crate::{panes::Panes, terminals::Tabs};
@@ -162,6 +162,7 @@ pub const TOP: f32 = 119.;
 pub struct Workbench {
     pub fonts: Fonts,
     pub layout: Layout,
+    pub wheel: Wheel,
     pub hover: Option<usize>,
     pub session: Session,
     pub docs: Vec<Document>,
@@ -278,6 +279,7 @@ impl Workbench {
         let mut state = Self {
             fonts,
             layout: Layout::default(),
+            wheel: Wheel::default(),
             hover: None,
             session: Session::default(),
             docs: vec![Document::default()],
@@ -375,8 +377,9 @@ impl Workbench {
         self.persist();
         self.catalog.explicit = true;
         self.catalog.project = None;
+        self.panel = Panel::None;
         self.session = Session::load(&root);
-        self.session.font_size = self.session.font_size.clamp(11, 26);
+        self.wheel = Wheel::default();
         self.docs = self
             .session
             .tabs
@@ -405,6 +408,7 @@ impl Workbench {
     pub fn close_folder(&mut self) {
         self.persist();
         self.catalog.project = None;
+        self.panel = Panel::None;
         self.session = Session {
             light: self.session.light,
             scheme: self.session.scheme,
@@ -460,10 +464,13 @@ impl Workbench {
         self.completion = None;
         self.syntax.invalidate();
         self.runner = crate::run::Availability::check(self.doc());
-        self.panel = Panel::None;
+        if !matches!(self.panel, Panel::Git) {
+            self.panel = Panel::None;
+            self.panel_top = 0;
+        }
+        self.git_buffers_changed();
         self.prompt = None;
         self.term_focus = false;
-        self.panel_top = 0;
         self.reset_language();
         self.reload_head();
         self.reveal();
@@ -499,6 +506,7 @@ impl Workbench {
                 self.docs.clear()
             }
             self.docs.push(doc);
+            self.git_refresh();
             self.activate(self.docs.len() - 1);
         }
         Ok(())
@@ -537,6 +545,7 @@ impl Workbench {
                 self.doc_mut().save(&path)?;
             }
             self.git_refresh();
+            self.git_buffers_changed();
             self.status = format!("Saved {}", self.doc().title());
             if self.explorer.is_some() && path.starts_with(&self.session.root) {
                 let doc = &self.docs[self.active];
@@ -713,6 +722,7 @@ impl Workbench {
             return Ok(());
         }
         let before = (self.active, self.doc().revision());
+        let was_dirty = self.doc().dirty();
         let scroll = matches!(action, Action::Scroll(..));
         let suggest = !self.session.manual_completion
             && !self.recording
@@ -813,6 +823,7 @@ impl Workbench {
                 return Ok(());
             }
             Action::Scroll(x, y, lines) => self.scroll(x, y, lines),
+            Action::Zoom(steps) => self.session.zoom(steps),
             Action::Side(path, directory) => {
                 if directory {
                     if let Some(tree) = &mut self.explorer {
@@ -848,6 +859,9 @@ impl Workbench {
         }
         if before.0 == self.active && before.1 != self.doc().revision() {
             self.changed();
+            if self.doc().dirty() != was_dirty {
+                self.git_buffers_changed();
+            }
             if suggest && !matches!(self.panel, Panel::Diff(_)) {
                 self.suggest(false);
             }

@@ -1,13 +1,16 @@
 //! Git work runs outside the window thread. Each result belongs to one
 //! folder. Only explicit UI actions may change refs, the index or files.
+mod changes;
+
 use crate::{
     app::{Mode, Panel, Prompt, Workbench},
     commands::Cmd,
 };
 use anyhow::{Context, Result, ensure};
 use slate_editor::Document;
-use slate_services::git::{Operation, Repository};
+use slate_services::git::{Operation, Repository, Status};
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::mpsc,
     thread,
@@ -29,10 +32,13 @@ pub enum Control {
     Select(Page),
     Execute(Operation),
     Open(String),
+    Focus(PathBuf),
+    Save(PathBuf),
 }
 
 struct Response {
     repo: Result<Repository>,
+    files: Result<BTreeMap<PathBuf, String>>,
     operation: Option<(Operation, Result<String>)>,
 }
 #[derive(Default)]
@@ -45,23 +51,90 @@ pub struct SourceControl {
     pub error: Option<String>,
     pub message: String,
     pending: Option<mpsc::Receiver<Response>>,
-    last: Option<Instant>,
+    buffers: changes::Buffers,
+    last_snapshot: Option<Instant>,
+    last_status: Option<Instant>,
+    status: Option<mpsc::Receiver<Result<Status>>>,
 }
 impl SourceControl {
+    pub fn change_count(&self) -> usize {
+        self.repository
+            .as_ref()
+            .map_or(0, |r| self.buffers.len(&r.status.changes))
+    }
+    pub fn change(&self, i: usize) -> Option<changes::Row<'_>> {
+        self.buffers
+            .row(&self.repository.as_ref()?.status.changes, i)
+    }
+    pub fn checking_changes(&self) -> bool {
+        self.last_status.is_none()
+    }
+    fn invalidate(&mut self) {
+        self.last_snapshot = None;
+        self.last_status = None;
+        self.status = None;
+    }
+    fn stale(&self, response: &Response) -> bool {
+        self.last_snapshot.is_none() && response.operation.is_none()
+    }
+    fn sync_buffers(&mut self, docs: &[Document]) {
+        if let Some(repo) = &self.repository {
+            self.buffers.sync(docs, &repo.status.changes);
+        }
+    }
     pub fn len(&self) -> usize {
         if self.page == Page::Detail {
             return self.detail.len();
         }
         let Some(r) = &self.repository else { return 0 };
         match self.page {
-            Page::Changes => r.status.changes.len(),
+            Page::Changes => self.change_count(),
             Page::History => r.history.len(),
             Page::Stashes => r.stashes.len(),
             Page::Branches => r.branches.len(),
             Page::Detail => self.detail.len(),
         }
     }
-    fn start(&mut self, folder: PathBuf, full: bool, operation: Option<Operation>) {
+    /// Poll only porcelain while Changes is visible. A new snapshot or
+    /// explicit operation always drops the previous status receiver.
+    fn poll_status(&mut self) -> bool {
+        let Some(repo) = &mut self.repository else {
+            return false;
+        };
+        if let Some(rx) = &self.status {
+            if let Ok(result) = rx.try_recv() {
+                self.status = None;
+                self.last_status = Some(Instant::now());
+                if let Ok(status) = result {
+                    if repo.status == status {
+                        return false;
+                    }
+                    repo.status = status;
+                } else {
+                    self.last_snapshot = None;
+                }
+                return true;
+            }
+        } else if self
+            .last_status
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+        {
+            let root = repo.root.clone();
+            let (tx, rx) = mpsc::channel();
+            self.status = Some(rx);
+            thread::spawn(move || {
+                let _ = tx.send(Repository::read_status(&root));
+            });
+        }
+        false
+    }
+    fn start(
+        &mut self,
+        folder: PathBuf,
+        full: bool,
+        operation: Option<Operation>,
+        docs: &[Document],
+    ) {
         if self.busy {
             return;
         }
@@ -72,6 +145,10 @@ impl SourceControl {
                 ..Self::default()
             };
         }
+        // Record the request at dispatch, so saves during a read still
+        // invalidate it and trigger a fresh snapshot when it completes.
+        self.last_snapshot = Some(Instant::now());
+        self.status = None;
         self.busy = operation.is_some();
         if self.busy {
             self.message = "Working…".into();
@@ -84,13 +161,22 @@ impl SourceControl {
             (Some(Operation::Init), _) | (_, None) => folder.clone(),
             (_, Some(repo)) => repo.root.clone(),
         };
+        let paths: Vec<_> = docs.iter().filter_map(|d| d.path.clone()).collect();
         thread::spawn(move || {
             let operation = operation.map(|op| {
                 let result = op.execute(&root);
                 (op, result)
             });
             let repo = Repository::read(&folder, full);
-            let _ = tx.send(Response { repo, operation });
+            let files = match &repo {
+                Ok(repo) => repo.editor_files(&paths),
+                Err(_) => Ok(BTreeMap::new()),
+            };
+            let _ = tx.send(Response {
+                repo,
+                files,
+                operation,
+            });
         });
     }
 }
@@ -104,8 +190,12 @@ impl Workbench {
         }
     }
     pub fn git_refresh(&mut self) {
-        if !self.source.busy {
-            self.source.last = None;
+        self.source.invalidate();
+    }
+    pub fn git_buffers_changed(&mut self) {
+        self.source.sync_buffers(&self.docs);
+        if matches!(self.panel, Panel::Git) && self.source.page == Page::Changes {
+            self.panel_top = self.panel_top.min(self.source.len().saturating_sub(1));
         }
     }
     pub fn git_tick(&mut self) -> bool {
@@ -122,8 +212,18 @@ impl Workbench {
                 return true;
             }
             self.source.pending = None;
-            self.source.last = Some(Instant::now());
+            if self.source.stale(&response) {
+                // An edit was saved while the worker was reading the old
+                // file. Drop that result before it can overwrite the new view.
+                self.source.start(folder, full, None, &self.docs);
+                return false;
+            }
+            self.source.last_status = self.source.last_snapshot.map(|_| Instant::now());
             self.source.busy = false;
+            match response.files {
+                Ok(files) => self.source.buffers.files = files,
+                Err(e) => self.source.error = Some(format!("Cannot check open files · {e}")),
+            }
             match response.repo {
                 Ok(repo) => self.source.repository = Some(repo),
                 Err(err) => {
@@ -133,6 +233,7 @@ impl Workbench {
                     }
                 }
             }
+            self.git_buffers_changed();
             if let Some((op, result)) = response.operation {
                 let root = self
                     .source
@@ -214,10 +315,17 @@ impl Workbench {
             && !folder.as_os_str().is_empty()
             && self
                 .source
-                .last
+                .last_snapshot
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(if full { 10 } else { 25 }))
         {
-            self.source.start(folder, full, None);
+            self.source.start(folder, full, None, &self.docs);
+        } else if full
+            && self.source.page == Page::Changes
+            && self.source.pending.is_none()
+            && self.source.poll_status()
+        {
+            self.git_buffers_changed();
+            return true;
         }
         false
     }
@@ -257,7 +365,7 @@ impl Workbench {
         self.source.page = page;
         self.term_focus = false;
         if let Some(folder) = self.git_folder() {
-            self.source.start(folder, true, None);
+            self.source.start(folder, true, None, &self.docs);
         }
     }
     pub fn git_action(&mut self, button: Control) -> Result<()> {
@@ -273,6 +381,20 @@ impl Workbench {
                 ensure!(path.starts_with(&repo.root), "Path outside repository");
                 self.open(&path)?;
                 self.panel = Panel::Git;
+            }
+            Control::Focus(ref path) | Control::Save(ref path) => {
+                self.term_focus = false;
+                let i = self
+                    .docs
+                    .iter()
+                    .position(|d| d.path.as_ref() == Some(path))
+                    .context("The document is no longer open")?;
+                if self.active != i {
+                    self.activate(i);
+                }
+                if matches!(button, Control::Save(_)) && self.doc().dirty() {
+                    self.save(false)?;
+                }
             }
             Control::Execute(op) => self.git_execute(op)?,
         }
@@ -391,7 +513,59 @@ impl Workbench {
         }
         self.panel = Panel::Git;
         self.term_focus = false;
-        self.source.start(folder, true, Some(op));
+        self.source.start(folder, true, Some(op), &self.docs);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saving_drops_old_status_and_retries_reads_without_repeating_operations() {
+        let (tx, rx) = mpsc::channel();
+        let now = Some(Instant::now());
+        let mut source = SourceControl {
+            last_snapshot: now,
+            last_status: now,
+            status: Some(rx),
+            ..Default::default()
+        };
+        let mut response = Response {
+            repo: Ok(Repository::default()),
+            files: Ok(BTreeMap::new()),
+            operation: None,
+        };
+        assert!(!source.stale(&response));
+        source.invalidate();
+        assert!(source.checking_changes());
+        assert!(source.stale(&response));
+        assert!(tx.send(Ok(Status::default())).is_err());
+        response.operation = Some((Operation::Fetch, Ok(String::new())));
+        assert!(!source.stale(&response));
+    }
+
+    #[test]
+    fn status_poll_keeps_repository_details_and_repaints_only_when_changed() {
+        let repo = Repository {
+            remotes: vec!["origin".into()],
+            ..Default::default()
+        };
+        let mut source = SourceControl {
+            repository: Some(repo),
+            ..Default::default()
+        };
+        for (porcelain, changed, count) in
+            [("? a.cs\0", true, 1), ("? a.cs\0", false, 1), ("", true, 0)]
+        {
+            let (tx, rx) = mpsc::channel();
+            source.status = Some(rx);
+            let status = slate_services::git::parse_status(porcelain).unwrap();
+            tx.send(Ok(status)).unwrap();
+            assert_eq!(source.poll_status(), changed);
+            assert_eq!(source.len(), count);
+            assert_eq!(source.repository.as_ref().unwrap().remotes, ["origin"]);
+        }
     }
 }

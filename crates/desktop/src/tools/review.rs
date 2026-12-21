@@ -82,6 +82,7 @@ impl Workbench {
             }
         }
         self.activate(self.active);
+        self.git_refresh();
         self.rescan();
         Ok(())
     }
