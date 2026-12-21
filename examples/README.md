@@ -6,6 +6,34 @@ These Windows captures use the native editor and [sample workspace](workspace). 
 cargo run --locked -p mindslate -- examples/workspace examples/workspace/Notebook.md examples/workspace/staging.json examples/workspace/production.json examples/workspace/main.go
 ```
 
+## MindSlate 0.1.6
+
+### Live Git changes
+
+These captures use a copy of [ReadingList](ReadingList) in a temporary Git repository. Open **Source Control** with **Ctrl+Shift+G**. Insert a line in [ReadingList.csproj](ReadingList/ReadingList.csproj). The branch counter and Changes both show one file while `git status --short` still has no output. Undo removes the row.
+
+![One unsaved project file and a matching branch count](screenshots/git-unsaved.png)
+
+Redo the edit and click the disk icon on that row. The **M** comes from Git. The plus icon stages the file when you are ready.
+
+![Saved project file with Git diff and stage actions](screenshots/git-saved.png)
+
+Stage the project file, change [Book.cs](ReadingList/Book.cs) in a separate editor and edit both [Catalog.cs](ReadingList/Catalog.cs) and the project file in MindSlate. The panel stays open across tab switches. The project file has a staged change and an unsaved edit. It occupies one row.
+
+![Two unsaved buffers and one externally changed file in a three-file list](screenshots/git-multi.png)
+
+Click **Catalog.cs** in Changes, switch to the light theme and save that row. The new edit in **ReadingList.csproj** remains unsaved.
+
+![Light theme after saving Catalog.cs with the project file still unsaved](screenshots/git-row-saved.png)
+
+### Mouse wheel zoom
+
+Hold **Ctrl** and roll the wheel over the editor. Starting from the default size of 15, four steps up give 19 and two steps down from the default give 13. The toolbar and explorer keep their original sizes. Scroll without Ctrl to move through the text.
+
+![Project file at size 19 after four upward wheel steps](screenshots/zoom-up.png)
+
+![Project file at size 13 after two downward wheel steps](screenshots/zoom-down.png)
+
 ## MindSlate 0.1.5
 
 ### Run availability
