@@ -14,7 +14,8 @@ impl Workbench {
         let save_icon = !prompt.double() || compact;
         let fields = (options - x - if save_icon { 42. } else { 10. }).max(32.);
         c.next();
-        c.hit([0., 0., m.width, m.height], Action::Escape);
+        // Keep the menus and toolbar reachable while searching the document.
+        c.hit([0., 80., m.width, m.height - 80.], Action::Escape);
         c.rect(m.x, TOP, w, m.editor_top - TOP, p.chrome);
         c.rect(m.x, m.editor_top - 1., w, 1., p.edge);
         for second in [false, true] {

@@ -19,6 +19,12 @@ fn definition(file: &str, text: &str, expected: usize) -> Result<()> {
         "go" => fs::write(root.join("go.mod"), "module example.org/test\n\ngo 1.22\n")?,
         "rs" => {
             fs::create_dir(root.join("src"))?;
+            // Use the same toolchain override as the editor project. A test
+            // outside that override can accidentally exercise only stable.
+            fs::write(
+                root.join("rust-toolchain.toml"),
+                include_str!("../../../rust-toolchain.toml"),
+            )?;
             fs::write(
                 root.join("Cargo.toml"),
                 "[package]\nname = 'demo'\nversion = '0.1.0'\nedition = '2024'\n",
@@ -66,6 +72,47 @@ fn definition(file: &str, text: &str, expected: usize) -> Result<()> {
         thread::sleep(Duration::from_millis(40));
     }
     bail!("Timed out resolving the call in {file}. Last reply {last:?}")
+}
+
+#[test]
+fn failed_launcher_reports_the_toolchain_diagnostic_instead_of_only_eof() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?.join("workspace");
+    fs::create_dir(&root)?;
+    let source = root.join("main.rs");
+    fs::write(&source, "fn main() {}\n")?;
+    let reason = "Unknown binary 'rust-analyzer' in toolchain 'test-pinned'";
+    #[cfg(windows)]
+    let launcher = {
+        let path = dir.path().join("test-launcher.cmd");
+        fs::write(
+            &path,
+            format!("@echo off\r\necho error: {reason} 1>&2\r\nexit /b 1\r\n"),
+        )?;
+        path
+    };
+    #[cfg(unix)]
+    let launcher = {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.path().join("test-launcher");
+        fs::write(
+            &path,
+            format!("#!/bin/sh\necho \"error: {reason}\" >&2\nexit 1\n"),
+        )?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+        path
+    };
+    let mut client = Client::launch(&root, &source, "rs", &launcher)?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if let Err(error) = client.poll() {
+            assert!(error.to_string().contains(reason), "{error:#}");
+            assert!(!client.stable_fallback);
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    bail!("Expected a launch failure")
 }
 
 #[test]

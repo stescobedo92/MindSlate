@@ -20,9 +20,18 @@ impl Workbench {
             return Ok(());
         }
         self.completion = None;
-        self.prompt = None;
         self.term_focus = false;
         self.notice = None;
+        // Keep the original query (possibly a regex), selection and replacement.
+        if matches!(cmd, Find | Replace)
+            && let Some(prompt) = self.prompt.as_mut().filter(|p| p.local())
+        {
+            prompt.mode = Mode::Command(cmd);
+            prompt.second = false;
+            prompt.select_all = !prompt.query.is_empty();
+            return Ok(());
+        }
+        self.prompt = None;
         // Layout and terminal controls should leave a comparison in place.
         if matches!(self.panel, Panel::Diff(_))
             && !matches!(
@@ -77,13 +86,9 @@ impl Workbench {
             SaveAll => {
                 for n in 0..count {
                     if self.docs[n].dirty() {
-                        self.active = n;
-                        let result = self.save(false);
-                        self.active = i;
-                        result?;
+                        self.save_document(n, false)?;
                     }
                 }
-                self.activate(i);
             }
             Reload => {
                 let path = self.path()?;
@@ -234,8 +239,8 @@ impl Workbench {
                 self.report(format!("{} · {message}", ext.to_uppercase()));
             }
             Tree => {
-                let lines = slate_formats::tree(&self.doc().text(), &self.doc().extension())?;
-                self.info("Document tree", lines);
+                self.panel = Panel::Tree(DocumentTree::open(self.doc()));
+                self.panel_top = 0;
             }
             Table => {
                 self.panel = Panel::Table(slate_formats::table(&self.doc().text())?);

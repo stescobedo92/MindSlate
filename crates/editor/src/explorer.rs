@@ -64,13 +64,15 @@ pub struct Row {
     pub expanded: bool,
 }
 
-type Listing = (PathBuf, Result<Vec<Entry>, ignore::Error>);
+type Request = (u64, PathBuf);
+type Listing = (Request, Result<Vec<Entry>, ignore::Error>);
 pub struct Explorer {
     root: PathBuf,
     expanded: BTreeSet<PathBuf>,
     pending: BTreeSet<PathBuf>,
     cache: BTreeMap<PathBuf, Vec<Entry>>,
-    send: Sender<PathBuf>,
+    generation: u64,
+    send: Sender<Request>,
     receive: Receiver<Listing>,
     pub rows: Vec<Row>,
     pub error: Option<String>,
@@ -78,12 +80,12 @@ pub struct Explorer {
 
 impl Explorer {
     pub fn new(root: &Path) -> Self {
-        let (send, requests) = mpsc::channel::<PathBuf>();
+        let (send, requests) = mpsc::channel::<Request>();
         let (responses, receive) = mpsc::sync_channel(8);
         thread::spawn(move || {
-            for path in requests {
-                let result = children(&path);
-                if responses.send((path, result)).is_err() {
+            for request in requests {
+                let result = children(&request.1);
+                if responses.send((request, result)).is_err() {
                     break;
                 }
             }
@@ -93,6 +95,7 @@ impl Explorer {
             expanded: BTreeSet::new(),
             pending: BTreeSet::new(),
             cache: BTreeMap::new(),
+            generation: 0,
             send,
             receive,
             rows: vec![],
@@ -119,10 +122,14 @@ impl Explorer {
     }
     fn load(&mut self, path: &Path) {
         if !self.cache.contains_key(path) && self.pending.insert(path.into()) {
-            let _ = self.send.send(path.into());
+            let _ = self.send.send((self.generation, path.into()));
         }
     }
     pub fn refresh(&mut self) {
+        // A Save As can arrive while an older listing is still in flight.
+        // Always request a fresh listing, even for previously pending paths.
+        self.generation = self.generation.wrapping_add(1);
+        self.pending.clear();
         self.error = None;
         self.cache.clear();
         for path in self.expanded.clone() {
@@ -131,7 +138,10 @@ impl Explorer {
     }
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
-        for (path, result) in self.receive.try_iter().take(24) {
+        for ((generation, path), result) in self.receive.try_iter().take(24) {
+            if generation != self.generation {
+                continue;
+            }
             self.pending.remove(&path);
             match result {
                 Ok(entries) => {

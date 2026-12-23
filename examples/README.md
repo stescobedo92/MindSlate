@@ -6,6 +6,38 @@ These Windows captures use the native editor and [sample workspace](workspace). 
 cargo run --locked -p mindslate -- examples/workspace examples/workspace/Notebook.md examples/workspace/staging.json examples/workspace/production.json examples/workspace/main.go
 ```
 
+## Quick test regressions
+
+### Switch search modes
+
+Open a file containing two `<item>…</item>` elements. Find `item`, then click **Replace** once. Click **Find** once to return to the single field. The query and match counter stay in place.
+
+![Replace with the first of four matches selected](screenshots/switch-to-replace.png)
+
+![Find after a single click with the same selected match](screenshots/switch-to-find.png)
+
+### Rust startup
+
+Open this repository and `crates/desktop/src/app.rs`. In this Windows test, the pinned toolchain lacked its analyzer and the installed stable toolchain supplied one. **Code → Language servers** shows the selected server. A working project analyzer takes priority.
+
+![Rust ready with the analyzer from stable](screenshots/rust-server-stable.png)
+
+### New files in the explorer
+
+Start with an empty directory. Save four new tabs as `Destino.md`, `Origen.md`, `invalid.json` and `prueba.xml`. The tree and file count update after each save without a manual refresh.
+
+![Four files in the explorer after the fourth save](screenshots/save-as-explorer.png)
+
+### Edit an XML tree
+
+Open **Data → JSON / XML tree**, select all and enter `<inventory><new>Delta</new></inventory>`. The unsaved buffer drives the tree. Save the file and check that the inspector stays open. Temporarily remove the closing tag to see a parser error. Undo restores the tree.
+
+![The tree shows the new element before save](screenshots/tree-live.png)
+
+![The same element remains visible after save](screenshots/tree-saved.png)
+
+![An incomplete document replaces stale rows with a parser error](screenshots/tree-incomplete.png)
+
 ## MindSlate 0.1.7
 
 ### C++ file icons

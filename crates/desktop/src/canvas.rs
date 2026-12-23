@@ -170,6 +170,9 @@ impl Canvas {
     fn target(&self, p: Vector2F) -> Option<usize> {
         self.targets.iter().rposition(|(r, _)| r.contains_point(p))
     }
+    pub(crate) fn action_at(&self, point: Vector2F) -> Option<Action> {
+        self.target(point).map(|i| self.targets[i].1.clone())
+    }
 }
 
 pub struct Surface {
@@ -180,6 +183,7 @@ pub struct Surface {
 }
 impl Surface {
     pub fn new(state: Rc<RefCell<Workbench>>) -> Self {
+        wheel::install_hook();
         Self {
             state,
             canvas: Canvas::default(),
@@ -242,9 +246,7 @@ impl Element for Surface {
         ctx: &mut EventContext,
         _: &AppContext,
     ) -> bool {
-        let Some(origin) = self.origin.map(|p| p.xy()) else {
-            return false;
-        };
+        let origin = self.origin.map_or_else(|| vec2f(0., 0.), |p| p.xy());
         let action = match event.raw_event() {
             Event::KeyDown {
                 keystroke: k,
@@ -268,11 +270,12 @@ impl Element for Surface {
                 ..
             } => {
                 let p = *position - origin;
-                let hit = self
-                    .canvas
-                    .target(p)
-                    .map(|i| self.canvas.targets[i].1.clone())
-                    .unwrap_or(Action::Click(p.x(), p.y(), modifiers.shift, *click_count));
+                let hit = self.canvas.action_at(p).unwrap_or(Action::Click(
+                    p.x(),
+                    p.y(),
+                    modifiers.shift,
+                    *click_count,
+                ));
                 match hit {
                     Action::Tab(i) if *click_count >= 2 => Action::RenameTab(i),
                     Action::Resize(d, _) => Action::Resize(d, *click_count >= 2),

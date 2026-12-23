@@ -30,6 +30,8 @@ Press **Ctrl+Shift+V** to preview the notebook. Click a task in the preview to u
 - Expand **services → api** in the explorer and open [routes.json](examples/workspace/services/api/routes.json). Right-click in the editor and choose **Format JSON**. Undo restores the compact text. Save explicitly to change the file.
 - Drag the divider beside the explorer, preview, comparison or terminal. The panes keep their proportions as the window changes. Double-click a divider to reset it, or use **View → Reset panel sizes** for all four.
 - **File → Close folder** stops indexing, clears the project tools and keeps open tabs, unsaved edits and terminal sessions available. Opening another project restores its own session.
+- **Save as** refreshes the project tree and index after creating a file in the open folder. Existing ignore rules still apply.
+- **Data → JSON / XML tree** follows the current buffer while you edit. Incomplete input shows a parser error until the next valid edit. Saving keeps the tree open.
 
 ## Keyboard guide
 
@@ -60,7 +62,7 @@ Hold **Ctrl** and scroll up to enlarge the editor text or down to shrink it. The
 
 The [command registry](crates/desktop/src/commands.rs) lists every menu action and key binding.
 
-In the document search bar, **Enter** in the first field advances to the next match. **Shift+Enter** goes back. **Tab** switches fields. The buttons show the same actions and the counter wraps at both ends. **Ctrl+Z** undoes a replacement, including a complete Replace all operation. These commands only edit the buffer.
+Click **Find** or **Replace** to switch modes in one click. Both modes keep the query, replacement, current match and search options. **Enter** in the first field advances to the next match. **Shift+Enter** goes back. **Tab** switches fields. The counter wraps at both ends. **Ctrl+Z** undoes a replacement, including a complete Replace all operation. These commands only edit the buffer.
 
 ## Review changes before writing
 

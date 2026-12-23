@@ -539,7 +539,9 @@ impl Workbench {
                 name,
                 Some(icon),
                 Action::Run(cmd),
-                false,
+                self.prompt
+                    .as_ref()
+                    .is_some_and(|p| p.local() && p.mode == Mode::Command(cmd)),
             );
             x += width;
             if matches!(cmd, Save | Redo | Compare) {

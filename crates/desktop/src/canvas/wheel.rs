@@ -1,21 +1,106 @@
 //! Translate WarpUI's line and logical pixel deltas without changing focus.
 use super::{Action, Vector2F};
 
-/// Some Windows keyboards report a side-specific Control key before the
-/// generic modifier changes. Read the UI thread's state for this wheel event.
+#[cfg(windows)]
+mod win32 {
+    use std::{cell::Cell, ptr::null_mut, time::Instant};
+    use windows_sys::Win32::{
+        Foundation::{LPARAM, LRESULT, WPARAM},
+        System::{SystemServices::MK_CONTROL, Threading::GetCurrentThreadId},
+        UI::{
+            Input::KeyboardAndMouse::{
+                GetAsyncKeyState, GetKeyState, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_RMENU,
+            },
+            WindowsAndMessaging::{
+                CWPSTRUCT, CallNextHookEx, MSG, PM_REMOVE, SetWindowsHookExW, WH_CALLWNDPROC,
+                WH_GETMESSAGE, WM_MOUSEWHEEL,
+            },
+        },
+    };
+
+    thread_local! {
+        static HOOKED: Cell<bool> = const { Cell::new(false) };
+        static WHEEL_CTRL: Cell<Option<(Instant, bool)>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn record_wheel(message: u32, wparam: WPARAM) {
+        if message == WM_MOUSEWHEEL {
+            let mk_ctrl = (wparam & (MK_CONTROL as usize)) != 0;
+            WHEEL_CTRL.with(|cell| cell.set(Some((Instant::now(), mk_ctrl))));
+        }
+    }
+
+    unsafe extern "system" fn on_get_message(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code >= 0 && (wparam as u32 & PM_REMOVE) != 0 && lparam != 0 {
+            // SAFETY: For WH_GETMESSAGE with code >= 0, lparam points to the dequeued MSG.
+            let msg = unsafe { &*(lparam as *const MSG) };
+            record_wheel(msg.message, msg.wParam);
+        }
+        // SAFETY: Passing null HHOOK forwards to the next hook in the current thread's chain.
+        unsafe { CallNextHookEx(null_mut(), code, wparam, lparam) }
+    }
+
+    unsafe extern "system" fn on_call_wnd_proc(
+        code: i32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if code >= 0 && lparam != 0 {
+            // SAFETY: For WH_CALLWNDPROC with code >= 0, lparam points to a CWPSTRUCT.
+            let cwp = unsafe { &*(lparam as *const CWPSTRUCT) };
+            record_wheel(cwp.message, cwp.wParam);
+        }
+        // SAFETY: Passing null HHOOK forwards to the next hook in the current thread's chain.
+        unsafe { CallNextHookEx(null_mut(), code, wparam, lparam) }
+    }
+
+    pub(super) fn install_hook() {
+        HOOKED.with(|hooked| {
+            if !hooked.replace(true) {
+                // SAFETY: Installing thread-scoped hooks on the current UI thread requires no DLL.
+                unsafe {
+                    let tid = GetCurrentThreadId();
+                    SetWindowsHookExW(WH_GETMESSAGE, Some(on_get_message), null_mut(), tid);
+                    SetWindowsHookExW(WH_CALLWNDPROC, Some(on_call_wnd_proc), null_mut(), tid);
+                }
+            }
+        });
+    }
+
+    pub(super) fn control_pressed(reported: bool) -> bool {
+        install_hook();
+        let mk_ctrl = WHEEL_CTRL
+            .with(|cell| cell.take())
+            .is_some_and(|(at, ctrl)| ctrl && at.elapsed().as_millis() < 200);
+        // SAFETY: GetKeyState and GetAsyncKeyState read only virtual-key bitmasks.
+        let down = |key: u16| unsafe {
+            let vk = i32::from(key);
+            GetKeyState(vk) < 0 || GetAsyncKeyState(vk) < 0
+        };
+        // Preserve AltGr (synthetic Left Ctrl + Right Alt) on international layouts.
+        let alt_gr = down(VK_RMENU) && !down(VK_RCONTROL);
+        !alt_gr
+            && (reported || mk_ctrl || down(VK_RCONTROL) || down(VK_LCONTROL) || down(VK_CONTROL))
+    }
+}
+
+pub(super) fn install_hook() {
+    #[cfg(windows)]
+    win32::install_hook();
+}
+
+/// Winit drops `MK_CONTROL` from `WM_MOUSEWHEEL` and only queries the focused
+/// queue's `GetKeyState`, missing hover-wheel zoom, pre-held `Ctrl`, and
+/// synthesized `MK_CONTROL` wheel gestures on Windows.
 pub(super) fn control_pressed(reported: bool) -> bool {
     #[cfg(windows)]
-    if !reported {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-            GetKeyState, VK_LCONTROL, VK_RCONTROL, VK_RMENU,
-        };
-        // SAFETY: GetKeyState takes only a virtual key code. A negative
-        // value means the key was down when this input message was read.
-        let down = |key: u16| unsafe { GetKeyState(i32::from(key)) < 0 };
-        // Preserve AltGr on international keyboard layouts.
-        return down(VK_RCONTROL) || (down(VK_LCONTROL) && !down(VK_RMENU));
+    {
+        win32::control_pressed(reported)
     }
-    reported
+    #[cfg(not(windows))]
+    {
+        reported
+    }
 }
 
 #[derive(Default)]
@@ -48,23 +133,30 @@ impl Wheel {
             let lines = if vertical > 0. { -3 } else { 3 };
             return Some(Action::Scroll(point.x(), point.y(), lines));
         }
-        // A physical wheel sends lines. A trackpad can send many small
-        // pixel deltas for a single gesture, even within one frame.
+        // A physical wheel sends lines (or high-resolution fractions of 120).
+        // A trackpad can send many small pixel deltas within a single gesture.
         const PIXELS_PER_STEP: f32 = 40.;
+        const EPSILON: f32 = 1e-4;
         let delta = if precise {
             vertical / PIXELS_PER_STEP
         } else {
             vertical
         };
-        if self.fraction.signum() != delta.signum() {
+        if self.fraction != 0. && self.fraction.signum() != delta.signum() {
             self.fraction = 0.;
         }
         let total = self.fraction + delta;
-        self.fraction = total.fract();
-        let steps = total as i8;
+        let steps = (total + total.signum() * EPSILON) as i8;
         if steps == 0 {
+            self.fraction = total;
             return None;
         }
+        let remainder = total - f32::from(steps);
+        self.fraction = if remainder.signum() == total.signum() {
+            remainder
+        } else {
+            0.
+        };
         self.anchor = Some(point.y());
         Some(Action::Zoom(steps))
     }
@@ -120,5 +212,41 @@ mod tests {
             wheel.action(p, 0.5, false, true),
             Some(Action::Zoom(1))
         ));
+    }
+
+    #[test]
+    fn high_resolution_wheel_fractions_complete_zoom_in_and_out_on_one_detent() {
+        let mut wheel = Wheel::default();
+        let p = vec2f(120., 300.);
+        for subdivisions in [3_usize, 6, 8, 10, 12, 15, 24] {
+            let step = (120. / subdivisions as f32) / 120.;
+            for _ in 0..subdivisions - 1 {
+                assert!(wheel.action(p, step, false, true).is_none());
+            }
+            assert!(
+                matches!(wheel.action(p, step, false, true), Some(Action::Zoom(1))),
+                "zoom in failed for 1/{subdivisions} detent"
+            );
+            for _ in 0..subdivisions - 1 {
+                assert!(wheel.action(p, -step, false, true).is_none());
+            }
+            assert!(
+                matches!(wheel.action(p, -step, false, true), Some(Action::Zoom(-1))),
+                "zoom out failed for 1/{subdivisions} detent"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win32_wheel_mk_control_flag_is_consumed_once_per_wheel_message() {
+        use windows_sys::Win32::{
+            System::SystemServices::MK_CONTROL, UI::WindowsAndMessaging::WM_MOUSEWHEEL,
+        };
+        win32::record_wheel(WM_MOUSEWHEEL, (120usize << 16) | (MK_CONTROL as usize));
+        assert!(control_pressed(false));
+        // A subsequent plain wheel event without MK_CONTROL must not reuse the consumed flag.
+        win32::record_wheel(WM_MOUSEWHEEL, 120usize << 16);
+        assert!(control_pressed(true));
     }
 }

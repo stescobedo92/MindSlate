@@ -49,15 +49,36 @@ impl Workbench {
             p.fg,
         );
         top += 25.;
-        if let Some(reason) = &self.language.failure {
+        if self
+            .language
+            .client
+            .as_ref()
+            .is_some_and(|client| client.stable_fallback)
+        {
             c.label(
                 [x + 16., top, w - 28.],
-                reason,
+                "Using rust-analyzer from stable",
                 self.fonts.ui,
                 12.,
-                p.orange,
+                p.soft,
             );
             top += 23.;
+        }
+        if let Some(reason) = &self.language.failure {
+            let width = w - 28.;
+            let cols = (width / (self.fonts.advance * 12.)).max(1.) as usize;
+            let height = 18. * (reason.width().div_ceil(cols).clamp(1, 6) as f32);
+            c.put(
+                x + 16.,
+                top,
+                width,
+                height,
+                Text::new(reason.clone(), self.fonts.mono, 12.)
+                    .soft_wrap(true)
+                    .with_color(rgb(p.orange))
+                    .finish(),
+            );
+            top += height + 5.;
         } else if self.language.client.is_some() && !self.language.project_only {
             self.button(
                 c,

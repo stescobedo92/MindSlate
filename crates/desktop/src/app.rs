@@ -22,6 +22,9 @@ use std::{
 };
 use warpui::{SingletonEntity, ViewContext, fonts::Cache, keymap::Keystroke};
 
+mod tree;
+pub use tree::DocumentTree;
+
 #[derive(Default)]
 pub struct Language {
     pub project_only: bool,
@@ -41,6 +44,7 @@ pub enum Panel {
     None,
     List(String, Vec<Location>),
     Preview(Vec<slate_formats::PreviewLine>),
+    Tree(DocumentTree),
     Table(slate_formats::Table),
     Diff(Comparison),
     Settings,
@@ -298,7 +302,22 @@ impl Workbench {
                     .map(Path::to_owned)
             })
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-        let mut state = Self {
+        let mut state = Self::empty(fonts);
+        state.clipboard = arboard::Clipboard::new().ok();
+        state.catalog.refresh();
+        state.workspace(&root);
+        state.catalog.explicit = !args.is_empty();
+        for path in args.into_iter().filter(|p| !p.is_dir()) {
+            if let Err(e) = state.open(&path) {
+                state.status = format!("Open failed · {e}")
+            }
+        }
+        state
+    }
+
+    /// Construct the editor state before connecting to the OS or opening files.
+    fn empty(fonts: Fonts) -> Self {
+        Self {
             fonts,
             layout: Layout::default(),
             wheel: Wheel::default(),
@@ -337,18 +356,9 @@ impl Workbench {
             regex: false,
             recording: false,
             recorded: vec![],
-            clipboard: arboard::Clipboard::new().ok(),
+            clipboard: None,
             syntax: Default::default(),
-        };
-        state.catalog.refresh();
-        state.workspace(&root);
-        state.catalog.explicit = !args.is_empty();
-        for path in args.into_iter().filter(|p| !p.is_dir()) {
-            if let Err(e) = state.open(&path) {
-                state.status = format!("Open failed · {e}")
-            }
         }
-        state
     }
     pub fn doc(&self) -> &Document {
         &self.docs[self.active]
@@ -542,54 +552,76 @@ impl Workbench {
     }
 
     pub fn save(&mut self, as_new: bool) -> Result<()> {
-        let mut path = self.doc().path.clone();
+        self.save_document(self.active, as_new)
+    }
+
+    /// Save All must not switch the active tab, inspector or language server.
+    pub(crate) fn save_document(&mut self, index: usize, as_new: bool) -> Result<()> {
+        let doc = &self.docs[index];
+        let mut path = doc.path.clone();
         if as_new || path.is_none() {
             path = FileDialog::new()
                 .set_directory(self.directory())
                 .set_file_name(
-                    if self.doc().path.is_none()
-                        && !self.doc().title().contains(['/', '\\', ':'])
-                        && !matches!(self.doc().title(), "." | "..")
+                    if doc.path.is_none()
+                        && !doc.title().contains(['/', '\\', ':'])
+                        && !matches!(doc.title(), "." | "..")
                     {
-                        self.doc().title()
+                        doc.title()
                     } else {
-                        self.doc().filename()
+                        doc.filename()
                     },
                 )
                 .save_file();
         }
         if let Some(path) = path {
-            let path = path.canonicalize().unwrap_or(path);
-            if path.exists() && self.doc().path.as_ref() != Some(&path) {
-                ensure!(
-                    !self.docs.iter().any(|d| d.path.as_ref() == Some(&path)),
-                    "Destination already open"
-                );
-                let mut target = Document::open(&path)?;
-                target.label.clone_from(&self.doc().label);
-                target.replace(&self.doc().text());
-                target.set_format(self.doc().encoding(), self.doc().crlf());
-                target.save(&path)?;
-                self.docs[self.active] = target;
-            } else {
-                self.doc_mut().save(&path)?;
-            }
-            self.git_refresh();
-            self.git_buffers_changed();
-            self.status = format!("Saved {}", self.doc().title());
-            if self.explorer.is_some() && path.starts_with(&self.session.root) {
-                let doc = &self.docs[self.active];
-                if self.scan.is_some()
-                    || doc.filename() == ".gitignore"
-                    || !Arc::make_mut(&mut self.index).update(&path, &doc.text())
-                {
-                    self.rescan();
+            self.save_to(index, path)?;
+        }
+        Ok(())
+    }
+
+    fn save_to(&mut self, index: usize, path: PathBuf) -> Result<()> {
+        let path = path.canonicalize().unwrap_or(path);
+        let doc = &self.docs[index];
+        let changed_path = doc.path.as_ref() != Some(&path);
+        if changed_path && path.exists() {
+            ensure!(
+                !self.docs.iter().any(|d| d.path.as_ref() == Some(&path)),
+                "Destination already open"
+            );
+            let mut target = Document::open(&path)?;
+            target.label.clone_from(&doc.label);
+            target.replace(&doc.text());
+            target.set_format(doc.encoding(), doc.crlf());
+            target.save(&path)?;
+            self.docs[index] = target;
+        } else {
+            self.docs[index].save(&path)?;
+        }
+        self.git_refresh();
+        self.git_buffers_changed();
+        let doc = &self.docs[index];
+        self.status = format!("Saved {}", doc.title());
+        // A new file cannot be canonicalized until it exists. Use the path
+        // recorded after the atomic write, including Windows verbatim prefixes.
+        let saved = doc.path.as_deref().context("Missing saved path")?;
+        if self.explorer.is_some()
+            && saved.starts_with(&self.session.root)
+            && (self.scan.is_some()
+                || matches!(doc.filename(), ".gitignore" | ".ignore")
+                || !Arc::make_mut(&mut self.index).update(saved, &doc.text()))
+        {
+            self.rescan();
+        }
+        if self.active == index {
+            self.runner = crate::run::Availability::check(self.doc());
+            if changed_path {
+                self.syntax.invalidate();
+                if let Panel::Tree(tree) = &mut self.panel {
+                    tree.invalidate();
                 }
-            }
-            if self.language.client.as_ref().is_none_or(|c| c.path != path) {
-                self.activate(self.active)
-            } else {
-                self.runner = crate::run::Availability::check(self.doc());
+                self.reset_language();
+                self.reload_head();
             }
         }
         Ok(())
@@ -630,6 +662,9 @@ impl Workbench {
         }
         self.language.changed = Some(Instant::now());
         self.completion = None;
+        if let Panel::Tree(tree) = &mut self.panel {
+            tree.invalidate();
+        }
         if matches!(self.panel, Panel::Preview(_)) {
             self.panel = Panel::Preview(slate_formats::markdown(&self.doc().text()));
         }
@@ -642,6 +677,12 @@ impl Workbench {
     pub fn tick(&mut self) -> bool {
         let mut dirty = self.git_tick();
         dirty |= self.runner.poll();
+        if let Panel::Tree(tree) = &mut self.panel
+            && tree.poll(&self.docs[self.active])
+        {
+            self.panel_top = self.panel_top.min(tree.len().saturating_sub(1));
+            dirty = true;
+        }
         if self
             .notice
             .as_ref()
@@ -794,11 +835,7 @@ impl Workbench {
             }
         }
         match action {
-            Action::Run(cmd) => {
-                self.prompt = None;
-                self.term_focus = false;
-                self.command(cmd)?
-            }
+            Action::Run(cmd) => self.command(cmd)?,
             Action::Accept(i) => self.accept_suggestion(i),
             Action::Key(k) => self.key(k)?,
             Action::Search(op) => self.search_action(op)?,
@@ -1134,16 +1171,4 @@ pub fn column_at(line: &str, cell: usize) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::column_at;
-
-    #[test]
-    fn hit_testing_uses_display_cells_and_returns_character_offsets() {
-        let line = "a\t文é";
-        assert_eq!(column_at(line, 3), 1);
-        assert_eq!(column_at(line, 5), 2);
-        assert_eq!(column_at(line, 6), 2);
-        assert_eq!(column_at(line, 7), 3);
-        assert_eq!(column_at(line, 99), 4);
-    }
-}
+mod tests;

@@ -9,10 +9,12 @@ use std::{
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver, Sender},
     thread,
+    time::Duration,
 };
 use url::Url;
 
 mod registry;
+mod startup;
 pub use registry::{SERVERS, Server, for_extension, language, marker, project};
 
 fn uri(path: &Path) -> Result<String> {
@@ -52,10 +54,17 @@ fn packet(reader: &mut impl BufRead) -> Result<Value> {
     reader.read_exact(&mut buf)?;
     Ok(serde_json::from_slice(&buf)?)
 }
+enum Event {
+    Message(Value),
+    Failed(anyhow::Error),
+    RetryRust(PathBuf),
+}
+
 pub struct Client {
     process: Child,
     send: Sender<Value>,
-    events: Receiver<Result<Value>>,
+    events: Receiver<Event>,
+    pub stable_fallback: bool,
     pub path: PathBuf,
     pub root: PathBuf,
     pub server: &'static Server,
@@ -74,16 +83,29 @@ impl Client {
         Self::launch(root, path, ext, &executable)
     }
     pub fn launch(root: &Path, path: &Path, ext: &str, executable: &Path) -> Result<Self> {
+        Self::spawn(root, path, ext, executable, false)
+    }
+
+    fn spawn(
+        root: &Path,
+        path: &Path,
+        ext: &str,
+        executable: &Path,
+        stable_fallback: bool,
+    ) -> Result<Self> {
         let server = for_extension(ext).context("Unsupported language")?;
         let (language, program, args) = language(ext).context("Unsupported language")?;
+        let workspace = root.canonicalize()?;
         ensure!(
-            executable.is_absolute()
-                && !executable.canonicalize()?.starts_with(root.canonicalize()?),
+            executable.is_absolute() && !executable.canonicalize()?.starts_with(&workspace),
             "Choose an installed server outside the project"
         );
         let uri = uri(path)?;
         let base = self::uri(root)?;
         let mut cmd = Command::new(executable);
+        if server.id == "rust" {
+            cmd.env("RUSTUP_AUTO_INSTALL", "0");
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -94,11 +116,12 @@ impl Client {
             .current_dir(dunce::simplified(root))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .with_context(|| format!("Cannot start {program}. Install it on PATH"))?;
         let mut stdout = BufReader::new(process.stdout.take().unwrap());
         let mut stdin = process.stdin.take().unwrap();
+        let diagnostics = startup::diagnostics(process.stderr.take().unwrap());
         let (send, rx) = mpsc::channel::<Value>();
         let (tx, events) = mpsc::sync_channel(128);
         thread::spawn(move || {
@@ -112,12 +135,36 @@ impl Client {
                 }
             }
         });
+        let proxy = (server.id == "rust" && !stable_fallback).then(|| executable.to_owned());
         thread::spawn(move || {
+            let mut starting = true;
             loop {
-                let value = packet(&mut stdout);
-                let ended = value.is_err();
-                if tx.send(value).is_err() || ended {
-                    break;
+                match packet(&mut stdout) {
+                    Ok(value) => {
+                        starting = false;
+                        if tx.send(Event::Message(value)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        // A short wait on the reader thread handles EOF races
+                        // between stdout and stderr without blocking the UI.
+                        let reason = diagnostics
+                            .recv_timeout(Duration::from_millis(250))
+                            .unwrap_or_default();
+                        let event = if starting
+                            && let Some(proxy) = &proxy
+                            && let Some(bin) = startup::stable_analyzer(proxy, &workspace, &reason)
+                        {
+                            Event::RetryRust(bin)
+                        } else if starting && !reason.is_empty() {
+                            Event::Failed(error.context(format!("{program} · {reason}")))
+                        } else {
+                            Event::Failed(error.context(program))
+                        };
+                        let _ = tx.send(event);
+                        break;
+                    }
                 }
             }
         });
@@ -125,6 +172,7 @@ impl Client {
             process,
             send,
             events,
+            stable_fallback,
             path: path.to_owned(),
             root: root.to_owned(),
             server,
@@ -142,8 +190,19 @@ impl Client {
     }
     pub fn poll(&mut self) -> Result<Vec<Value>> {
         let mut messages = vec![];
-        for event in self.events.try_iter().take(48) {
-            let v = event?;
+        for _ in 0..48 {
+            let v = match self.events.try_recv() {
+                Ok(Event::Message(v)) => v,
+                Ok(Event::Failed(error)) => return Err(error),
+                Ok(Event::RetryRust(bin)) => {
+                    *self = Self::spawn(&self.root, &self.path, "rs", &bin, true)?;
+                    break;
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    bail!("{} reader stopped", self.server.program)
+                }
+            };
             if v.get("method").is_some() && v.get("id").is_some() {
                 let result = match v["method"].as_str() {
                     Some("workspace/configuration") => {

@@ -8,6 +8,7 @@ impl Workbench {
         c.rect(x, TOP, 1., bottom - TOP, p.edge);
         let title = match &self.panel {
             Panel::Preview(_) => "Markdown preview",
+            Panel::Tree(_) => "Document tree",
             Panel::List(title, _) => title,
             panel if panel.source_control() => "Source Control",
             Panel::Code => "Language servers",
@@ -36,6 +37,42 @@ impl Workbench {
         let y = TOP + 49.;
         let n = ((bottom - y) / 28.) as usize;
         match &self.panel {
+            Panel::Tree(tree) => match &tree.content {
+                None => c.label(
+                    [x + 16., y, w - 32.],
+                    "Updating tree…",
+                    self.fonts.ui,
+                    13.,
+                    p.quiet,
+                ),
+                Some(Err(err)) => {
+                    c.label(
+                        [x + 16., y, w - 32.],
+                        "Cannot display the current document",
+                        self.fonts.bold,
+                        13.,
+                        p.orange,
+                    );
+                    c.label(
+                        [x + 16., y + 24., w - 32.],
+                        err.to_string(),
+                        self.fonts.ui,
+                        13.,
+                        p.soft,
+                    );
+                }
+                Some(Ok(rows)) => {
+                    for (i, row) in rows.iter().skip(self.panel_top).take(n).enumerate() {
+                        c.label(
+                            [x + 16., y + 28. * i as f32, w - 32.],
+                            row,
+                            self.fonts.mono,
+                            13.,
+                            p.soft,
+                        );
+                    }
+                }
+            },
             Panel::List(_, rows) => {
                 if rows.is_empty() {
                     c.label(

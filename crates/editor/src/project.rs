@@ -168,7 +168,7 @@ pub enum ColorScheme {
     MindSlate,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Session {
     pub root: PathBuf,
@@ -182,6 +182,23 @@ pub struct Session {
     pub disabled_languages: BTreeSet<String>,
     pub lsp_paused: bool,
     pub font_size: u8,
+}
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            root: PathBuf::new(),
+            tabs: Vec::new(),
+            labels: BTreeMap::new(),
+            active: 0,
+            light: false,
+            scheme: ColorScheme::default(),
+            manual_completion: false,
+            patterns: Vec::new(),
+            disabled_languages: BTreeSet::new(),
+            lsp_paused: false,
+            font_size: Self::DEFAULT_FONT_SIZE,
+        }
+    }
 }
 impl Session {
     pub const DEFAULT_FONT_SIZE: u8 = 15;
@@ -211,9 +228,11 @@ impl Session {
             .filter(|s| s.root == root)
             .unwrap_or_else(|| Self {
                 root: root.to_owned(),
-                font_size: Self::DEFAULT_FONT_SIZE,
                 ..Default::default()
             });
+        if session.font_size == 0 {
+            session.font_size = Self::DEFAULT_FONT_SIZE;
+        }
         session.zoom(0);
         session
     }
@@ -232,6 +251,7 @@ mod tests {
         let old: Session = serde_json::from_str(r#"{"light":true}"#).unwrap();
         assert!(old.light && !old.manual_completion);
         assert_eq!(old.scheme, ColorScheme::MindSlate);
+        assert_eq!(old.font_size, Session::DEFAULT_FONT_SIZE);
         let session = Session {
             scheme: ColorScheme::VsCode,
             manual_completion: true,

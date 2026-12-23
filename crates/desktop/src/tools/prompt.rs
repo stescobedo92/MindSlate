@@ -158,10 +158,7 @@ impl Workbench {
         if p.local() {
             match key.as_str() {
                 "h" | "f" if (k.ctrl || k.cmd) && !k.shift => {
-                    p.mode = Mode::Command(if key == "h" { Cmd::Replace } else { Cmd::Find });
-                    p.second = false;
-                    p.select_all = true;
-                    return Ok(());
+                    return self.command(if key == "h" { Cmd::Replace } else { Cmd::Find });
                 }
                 "z" if k.ctrl || k.cmd => {
                     if k.shift {

@@ -201,6 +201,11 @@ impl Document {
     pub fn text(&self) -> String {
         self.current.body.to_string()
     }
+    /// Share the current text with a worker without flattening the rope on
+    /// the UI thread. Subsequent edits leave the worker's snapshot intact.
+    pub fn text_snapshot(&self) -> Rope {
+        self.current.body.clone()
+    }
     pub fn len(&self) -> usize {
         self.current.body.len_chars()
     }
